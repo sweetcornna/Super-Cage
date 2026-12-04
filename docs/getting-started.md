@@ -10,7 +10,7 @@
 
 | 需要准备 | 说明 |
 |---|---|
-| 支持的平台与虚拟化 | Apple Silicon Mac 需要 macOS 14+；Windows 10 22H2 / 11 x64 运行 Debian 时需要 Windows 虚拟机监控程序平台，Windows 11 客机需要受支持版本的完整 Hyper-V；Debian 12 / Ubuntu 22.04 / 24.04 x86_64 主机需要 KVM。具体组合见[选择客机系统](guide/guest-systems.md)。Intel Mac、Windows ARM64 和 Linux ARM64 暂不支持。 |
+| 支持的平台与虚拟化 | Apple Silicon Mac 需要 macOS 14+；Windows 10 1809+ / 11 x64 运行 Debian 时需要 Windows 虚拟机监控程序平台，Windows 11 客机需要受支持版本的完整 Hyper-V；Debian 12 / Ubuntu 22.04 / 24.04 x86_64 主机需要 KVM。具体组合见[选择客机系统](guide/guest-systems.md)。Intel Mac、Windows ARM64 和 Linux ARM64 暂不支持。 |
 | 可用的代理 | Clash/Mihomo YAML 订阅、本地 YAML，或自己的 HTTP/SOCKS5 节点。Super Cage 随附代理核心，不提供代理服务。 |
 | 自己的 Claude 使用资格 | 需要使用 Claude Code 时，在 Super Cage 内完成自己的授权。主机已有登录不会自动导入。 |
 

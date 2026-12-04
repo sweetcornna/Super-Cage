@@ -167,6 +167,7 @@ export const RemoteView = forwardRef(function RemoteView(
         }, container, {
           guestPlatform: () => current.current.guestPlatform,
           systemClipboard: () => current.current.systemClipboard,
+          claudeDesktop: desktop,
           copyText: !desktop
             ? (_sendCopy, valid, { id, context, key }) => {
               if (current.current.systemClipboard !== false) return undefined;

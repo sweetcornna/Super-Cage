@@ -78,7 +78,10 @@ internal static class WindowsIme
             if (composition?.ID == id && sequence > composition.Sequence) composition = null;
             return new JsonObject { ["available"] = false };
         }
-        if (!await Probes.WaitAsync(0,token)) return new JsonObject { ["available"] = false };
+        // A caret poll and a composition request can arrive on separate connections.
+        // A busy UI Automation probe says nothing about whether focus changed.
+        var probeTimeout = TimeSpan.FromSeconds(2);
+        if (!await Probes.WaitAsync(probeTimeout, token)) return new JsonObject { ["available"] = false };
         var cursor = "default";
         var probe = Task.Run(() => {
             try {
@@ -87,7 +90,7 @@ internal static class WindowsIme
             } finally { Probes.Release(); }
         });
         Focus? focus;
-        try { focus = await probe.WaitAsync(TimeSpan.FromSeconds(2),token); }
+        try { focus = await probe.WaitAsync(probeTimeout, token); }
         catch (Exception e) when (e is not OperationCanceledException) { return new JsonObject { ["available"] = false }; }
         if (focus is null || !SessionGuard.Available()) { composition = null; return new JsonObject { ["available"] = false, ["cursor"] = cursor }; }
         if (composition is not null && (composition.Context != focus.Context || DateTime.UtcNow-composition.Updated > TimeSpan.FromSeconds(30))) composition = null;

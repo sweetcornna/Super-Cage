@@ -178,8 +178,8 @@ try {
   const initial = await waitFor(() => snapshot?.tabs.find(item => item.url === origin + "/red" && item.favicon), "initial favicon via production SSE");
   const id = initial.id, red = initial.favicon;
   checkPNG(red);
-  assert.equal(await evaluate(id, "navigator.webdriver"), true);
-  assert.equal(await evaluate(id, "globalThis.webdriverAtLoad"), true, "identity must be ready before the first website script");
+  assert.equal(await evaluate(id, "navigator.webdriver"), false);
+  assert.equal(await evaluate(id, "globalThis.webdriverAtLoad"), false, "identity must be ready before the first website script");
   assert.equal((await api("/tabs")).tabs.find(item => item.id === id).favicon, red);
 
   await api("/navigate", { id, url: origin + "/blue" });

@@ -11,7 +11,7 @@ installation folder. You can choose another location in the installer.
 No Go, Node.js, .NET SDK, QEMU, OpenSSH or Clash installation is required.
 The installer includes the Microsoft WebView2 offline runtime installer.
 
-Requirements: Windows 10 22H2 (build 19045) or Windows 11, Intel/AMD 64-bit
+Requirements: Windows 10 1809 (build 17763) or later, or Windows 11, Intel/AMD 64-bit
 processor with hardware virtualization enabled, and Windows Hypervisor Platform.
 Enable Windows Hypervisor Platform in "Turn Windows features on or off", then
 restart Windows if Super Cage reports that the hypervisor is unavailable.

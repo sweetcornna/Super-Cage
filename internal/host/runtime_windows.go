@@ -31,8 +31,8 @@ func ConfigureWindowsRuntime() error {
 		os.Unsetenv(name)
 	}
 	version := windows.RtlGetVersion()
-	if runtime.GOARCH != "amd64" || version.MajorVersion < 10 || version.BuildNumber < 19045 {
-		return fmt.Errorf("Super Cage 需要 64 位 Windows 10 22H2（19045）或 Windows 11")
+	if runtime.GOARCH != "amd64" || version.MajorVersion < 10 || version.BuildNumber < 17763 {
+		return fmt.Errorf("Super Cage 需要 64 位 Windows 10 1809（17763）及以上版本或 Windows 11")
 	}
 	var processMachine, nativeMachine uint16
 	if err := windows.IsWow64Process2(windows.CurrentProcess(), &processMachine, &nativeMachine); err != nil || nativeMachine != 0x8664 {

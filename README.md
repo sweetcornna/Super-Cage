@@ -143,7 +143,7 @@ Super Cage 支持 **桌面版**、**服务器版** 和 **手机端** 三种使�
 | 平台 | 下载链接 | 系统要求 |
 | --- | --- | --- |
 | **macOS** | [`Super-Cage-0.1.35-macos-arm64.dmg`](https://github.com/sweetcornna/Super-Cage/releases/download/v0.1.35/Super-Cage-0.1.35-macos-arm64.dmg) | Apple Silicon，macOS 14 或更新 |
-| **Windows** | [`Super-Cage-0.1.35-windows-amd64-setup-signed.exe`](https://github.com/sweetcornna/Super-Cage/releases/download/v0.1.35/Super-Cage-0.1.35-windows-amd64-setup-signed.exe)（没有 Windows 信任的证书，SmartScreen 会提示） | Windows 10 22H2 或 Windows 11，x64 |
+| **Windows** | [`Super-Cage-0.1.35-windows-amd64-setup-signed.exe`](https://github.com/sweetcornna/Super-Cage/releases/download/v0.1.35/Super-Cage-0.1.35-windows-amd64-setup-signed.exe)（没有 Windows 信任的证书，SmartScreen 会提示） | Windows 10 1809 及以上版本或 Windows 11，x64 |
 | **Linux** | [`Super-Cage-0.1.35-linux-amd64.deb`](https://github.com/sweetcornna/Super-Cage/releases/download/v0.1.35/Super-Cage-0.1.35-linux-amd64.deb) | Debian 12、Ubuntu 22.04 或 24.04，x86-64，需支持 KVM |
 
 > 暂不支持 Intel Mac、Windows ARM64 与 Linux ARM64。

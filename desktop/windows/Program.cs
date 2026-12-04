@@ -28,9 +28,9 @@ internal static class Program
         };
         TaskScheduler.UnobservedTaskException += (_, e) => _ = Backend.Report(e.Exception.ToString());
         ApplicationConfiguration.Initialize();
-        if (RuntimeInformation.OSArchitecture != Architecture.X64 || Environment.OSVersion.Version.Build < 19045)
+        if (RuntimeInformation.OSArchitecture != Architecture.X64 || Environment.OSVersion.Version.Build < 17763)
         {
-            MessageBox.Show("Super Cage 需要 Windows 10 22H2（19045）或 Windows 11，x64（Intel/AMD）系统。", "Super Cage");
+            MessageBox.Show("Super Cage 需要 Windows 10 1809（17763）及以上版本或 Windows 11，x64（Intel/AMD）系统。", "Super Cage");
             return 1;
         }
         var sid = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;

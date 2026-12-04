@@ -51,6 +51,10 @@ internal sealed class MainWindow : Form
     public MainWindow()
     {
         nativeInput = new NativeInput(value => Script("window.dispatchEvent(new CustomEvent('cage-native-input',{detail:" + JsonSerializer.Serialize(value) + "}));"));
+        Activated += (_, _) => {
+            // The page can release the native field while the window is inactive.
+            if (ActiveControl == nativeInput && !nativeInput.Visible) web.Focus();
+        };
         Deactivate += (_, _) => Script("window.dispatchEvent(new Event('cage-window-deactivated'));");
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
         Text = "Super Cage";
