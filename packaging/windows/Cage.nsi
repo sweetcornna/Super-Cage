@@ -453,8 +453,8 @@ Function .onInit
     Quit
   ${EndIf}
   ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "CurrentBuildNumber"
-  ${If} $0 < 19045
-    MessageBox MB_ICONSTOP "Super Cage requires Windows 10 22H2 (build 19045) or Windows 11. Update Windows and try again."
+  ${If} $0 < 17763
+    MessageBox MB_ICONSTOP "Super Cage requires Windows 10 1809 (build 17763) or later, or Windows 11. Update Windows and try again."
     SetErrorLevel 1633
     Quit
   ${EndIf}

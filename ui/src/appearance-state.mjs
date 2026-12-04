@@ -3,7 +3,7 @@
 export const systemUIFont =
   '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif';
 export const systemCodeFont =
-  'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace';
+  '"SF Mono", Menlo, "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace';
 import { presets } from "./appearance-presets.mjs";
 export {
   presets,

@@ -63,7 +63,7 @@
      26 page title, 34 hero at the default 14px. */
   --font-sans: var(--ui-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif);
   --font-serif: "New York", ui-serif, "Iowan Old Style", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, "Microsoft YaHei UI", "Noto Sans CJK SC", serif;
-  --font-mono: var(--code-font-family, ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace);
+  --font-mono: var(--code-font-family, "SF Mono", Menlo, "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei UI", monospace);
   --fs-caption: 0.8571rem;
   --fs-secondary: 0.9286rem;
   --fs-nav: 0.9643rem;

@@ -16,14 +16,22 @@ internal sealed class NativeInput : TextBox
     private int scanCode;
     private bool extendedKey;
     private char? highSurrogate;
+    private readonly Dictionary<Keys, Dictionary<string, object?>> held = new();
 
     internal NativeInput(Action<Dictionary<string, object?>> publish)
     {
         this.publish = publish;
         BorderStyle = BorderStyle.None; Multiline = true; TabStop = false;
-        ImeMode = ImeMode.On; Visible = false; Size = new Size(1, 24);
+        // Leave the host IME mode to the user when the remote view takes focus.
+        ImeMode = ImeMode.NoControl;
+        Visible = false; Size = new Size(1, 24);
         LostFocus += (_, _) => {
-            Cancel(); Emit("deactivated"); owner = ""; Visible = false;
+            Cancel();
+            // Switching to another window keeps this field: WinForms focuses it
+            // again on reactivation. The release of keys pressed here, such as
+            // Alt of Alt+Tab, goes to the other window.
+            if (FindForm() is { } form && GetForegroundWindow() != form.Handle) { ReleaseKeys(); return; }
+            held.Clear(); Emit("deactivated"); owner = ""; Visible = false;
         };
     }
 
@@ -42,7 +50,7 @@ internal sealed class NativeInput : TextBox
         var operation = value.Text("operation");
         if (operation == "activate")
         {
-            if (owner != requestedOwner) { Cancel(); owner = requestedOwner; }
+            if (owner != requestedOwner) { Cancel(); held.Clear(); owner = requestedOwner; }
             Visible = true; BringToFront();
         }
         else if (owner != requestedOwner) return false;
@@ -63,7 +71,7 @@ internal sealed class NativeInput : TextBox
         else if (operation == "deactivate")
         {
             bool hadFocus = Focused && FindForm() == Form.ActiveForm;
-            Cancel(); owner = ""; Visible = false;
+            Cancel(); held.Clear(); owner = ""; Visible = false;
             if (hadFocus && FindForm() == Form.ActiveForm)
             {
                 web.Focus();
@@ -170,11 +178,19 @@ internal sealed class NativeInput : TextBox
                 0x53 => "NumpadDecimal", _ => code,
             };
         }
-        publish(new() { ["owner"] = owner, ["kind"] = down ? "keydown" : "keyup", ["key"] = text ?? pair.Item1,
+        var value = new Dictionary<string, object?> { ["owner"] = owner, ["kind"] = down ? "keydown" : "keyup", ["key"] = text ?? pair.Item1,
             ["code"] = code, ["textKey"] = text != null, ["repeat"] = repeating,
             ["ctrlKey"] = (ModifierKeys & Keys.Control) != 0, ["altKey"] = (ModifierKeys & Keys.Alt) != 0,
             ["shiftKey"] = (ModifierKeys & Keys.Shift) != 0, ["metaKey"] = false,
-            ["modifierCapsLock"] = IsKeyLocked(Keys.CapsLock) });
+            ["modifierCapsLock"] = IsKeyLocked(Keys.CapsLock) };
+        if (down) held[key] = value; else held.Remove(key);
+        publish(value);
+    }
+
+    private void ReleaseKeys()
+    {
+        foreach (var value in held.Values) publish(new(value) { ["kind"] = "keyup", ["repeat"] = false });
+        held.Clear();
     }
 
     private void ReadKeyMessage(Message message)
@@ -257,5 +273,6 @@ internal sealed class NativeInput : TextBox
     [DllImport("imm32.dll")] private static extern bool ImmSetCompositionWindow(IntPtr context, ref CompositionForm composition);
     [DllImport("imm32.dll")] private static extern bool ImmNotifyIME(IntPtr context, int action, int index, int value);
     [DllImport("user32.dll")] private static extern bool HideCaret(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool ValidateRect(IntPtr window, IntPtr rect);
 }

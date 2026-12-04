@@ -1,6 +1,8 @@
 # Windows 安装、更新与发布
 
-Super Cage 的 Windows 版本面向 Windows 10 22H2（内部版本 19045）和 Windows 11 的 x64 电脑。安装后从开始菜单打开 Super Cage，选择客机系统、导入自己的代理，再进入工作台。具备完整 Hyper-V 的 Windows 11 专业版、企业版或教育版可运行 Windows 11 客机，使用 PowerShell、Windows 原生工具和官方 Claude Desktop；其他受支持的 Windows 主机可使用 Debian 13。具体组合见[选择客机系统](guide/guest-systems.md)。
+Super Cage 的 Windows 版本面向 Windows 10 1809（内部版本 17763）及以上版本和 Windows 11 的 x64 电脑。安装后从开始菜单打开 Super Cage，选择客机系统、导入自己的代理，再进入工作台。具备完整 Hyper-V 的 Windows 11 专业版、企业版或教育版可运行 Windows 11 客机，使用 PowerShell、Windows 原生工具和官方 Claude Desktop；其他受支持的 Windows 主机可使用 Debian 13。具体组合见[选择客机系统](guide/guest-systems.md)。
+
+终端使用的 ConPTY 从 Windows 10 1809 开始提供。QEMU 上游从 Windows 10 2004 开始测试 x64 的 WHPX 加速，1809 至 1909 上的虚拟机启动仍需实机验证。见 [QEMU 的 WHPX 平台说明](https://www.qemu.org/docs/master/system/whpx.html)。
 
 ## 安装前准备
 
@@ -12,7 +14,7 @@ Super Cage 的 Windows 版本面向 Windows 10 22H2（内部版本 19045）和 W
 
 | 项目 | 要求 |
 |---|---|
-| 系统 | x64 Windows 10 22H2 或 Windows 11；不包含 Windows ARM64 与 32 位系统 |
+| 系统 | x64 Windows 10 1809 及以上版本或 Windows 11；不包含 Windows ARM64 与 32 位系统 |
 | 虚拟化 | BIOS/UEFI 已启用处理器虚拟化，Windows 已启用“Windows 虚拟机监控程序平台” |
 | 存储 | 使用本地磁盘，保留安装包、Linux 镜像、虚拟磁盘和更新备份所需空间；初始虚拟磁盘上限为 24 GiB |
 | 代理 | 自己的 Clash/Mihomo YAML 来源或 HTTP/SOCKS5 节点；Super Cage 不提供代理服务 |

@@ -13,7 +13,7 @@ import {
 export function installRemoteInput(
   transport,
   container,
-  { mode, guestPlatform = () => "linux", systemClipboard = () => true, onStatus, onFallback, isActive,
+  { mode, claudeDesktop = false, guestPlatform = () => "linux", systemClipboard = () => true, onStatus, onFallback, isActive,
     insertText, insertComposition, caretRect, surface, inputLabel = "Super Cage 网页输入", tabId: getTargetId = () => "", pasteContent, preparePaste, setCopyContext, copyText },
 ) {
   const listeners = [],
@@ -27,6 +27,8 @@ export function installRemoteInput(
     copyTimer,
     pending = 0,
     composing = false,
+    afterClick = false,
+    clickVersion = 0,
     compositionTarget = "",
     compositionSession = "",
     compositionSequence = 0,
@@ -117,6 +119,9 @@ export function installRemoteInput(
     });
   };
   const updateNative = (rect) => {
+    // Moving focus from WebView2 to the Win32 edit control can drop the
+    // initial Pinyin keystroke in Claude Desktop. Keep composing in the textarea.
+    if (claudeDesktop && window.chrome?.webview) return;
     if (nativeFailed || !window.cageNativeIMEAvailable || !nativeAvailable() || !focused()) return;
     if (!nativeOwned && composing) return;
     const operation = nativeOwned ? "caret" : "activate";
@@ -138,6 +143,7 @@ export function installRemoteInput(
     if (!caretRect || caretPending || disposed || !isActive()) return;
     caretPending = true;
     const id = getTargetId();
+    const version = clickVersion;
     if (nativeOwned && nativeTarget !== id) deactivateNative();
     try {
       const value = await caretRect(compositionSession);
@@ -148,6 +154,7 @@ export function installRemoteInput(
       }
       if (cursorOnly) return;
       caretState = value?.available ? { ...value, target: id, time: Date.now() } : null;
+      if (clickVersion === version) afterClick = false;
       if (!value?.available) { deactivateNative(true); return; }
       if (!value.rect || value.rect[3] <= 0) return;
       const canvas = surface?.() || container.querySelector("canvas");
@@ -208,6 +215,8 @@ export function installRemoteInput(
     "pointerdown",
     (event) => {
       acted();
+      clickVersion++;
+      afterClick = true;
       // Cancel before noVNC queues a click into another remote field.
       if (composing) {
         if (compositionSession) queueComposition({ mode: "cancel" });
@@ -250,7 +259,7 @@ export function installRemoteInput(
     acted();
     composing = true;
     compositionTarget = getTargetId();
-    if (insertComposition && caretState?.context && caretState.target === compositionTarget &&
+    if (insertComposition && !afterClick && caretState?.context && caretState.target === compositionTarget &&
         Date.now() - caretState.time < caretFreshFor) {
       compositionSession = crypto.randomUUID().replaceAll("-", "");
       compositionSequence = 0;
