@@ -222,6 +222,11 @@ def read_quota(base):
     return None
 
 
+# Different sources round the same reset timestamp a few seconds apart, while
+# distinct 5-hour or 7-day windows are at least 5 hours apart, so <1h is the same window.
+SAME_WINDOW = 3600
+
+
 def save_usage(base, data, expected, confirm_subject, query_started=None, deadline=None):
     rate = data.get("rate_limits")
     if not isinstance(rate, dict):
@@ -248,12 +253,20 @@ def save_usage(base, data, expected, confirm_subject, query_started=None, deadli
         for key in ("five_hour", "seven_day"):
             old = previous.get(key)
             new = valid_window(rate.get(key), now)
-            # A redraw of an older terminal must not roll back the more recent
-            # account window observed in another conversation.
-            redraw = query_started is None and old and new and all(old[field] == new[field] for field in ("resets_at", "used_percentage"))
-            older = old and new and (0 < new["resets_at"] < old["resets_at"] or
-                    (query_started is None and old["resets_at"] == new["resets_at"] and new["used_percentage"] < old["used_percentage"]))
-            if old and (not new or redraw or older or (query_started is not None and old["observed_at"] > query_started)):
+            if old and not new:
+                keep = True
+            elif old and query_started is not None:
+                keep = old["observed_at"] > query_started
+            elif old:
+                # A redraw of an older terminal must not roll back the more recent
+                # account window observed in another conversation.
+                old_reset, new_reset = old["resets_at"], new["resets_at"]
+                same_window = abs(new_reset - old_reset) < SAME_WINDOW
+                keep = (0 < new_reset < old_reset - SAME_WINDOW or
+                        (same_window and new["used_percentage"] <= old["used_percentage"]))
+            else:
+                keep = False
+            if keep:
                 windows[key] = old
             elif new:
                 windows[key] = {**new, "observed_at": now}
@@ -347,26 +360,30 @@ def invoke_usage(binary, env, cwd, options, timeout):
     return usage_windows(result.stdout, int(time.time()))
 
 
+USAGE_DEADLINE = 55
+IDENTITY_TIMEOUT = 10
+
+
 def query_usage(binary, env, base, expected):
     if not expected or not re.fullmatch("[a-f0-9]{64}", expected):
         raise ValueError("missing expected account")
-    deadline = time.monotonic() + 12
+    deadline = time.monotonic() + USAGE_DEADLINE
     started = int(time.time())
     status = "error"
     summary = {}
     options = ["--setting-sources", "user", "--settings", '{"disableAllHooks":true}']
     with tempfile.TemporaryDirectory(prefix="cage-claude-usage-") as cwd:
         try:
-            summary = identity(binary, env, cwd, options, timeout=4)
+            summary = identity(binary, env, cwd, options, timeout=IDENTITY_TIMEOUT)
             if subject(summary) != expected:
                 return changed_identity()
-            # Reserve time to recheck the actual identity after the command.
-            timeout = min(8, deadline - time.monotonic() - 2)
+            # Reserve a full identity timeout to recheck the actual identity after the command.
+            timeout = deadline - time.monotonic() - IDENTITY_TIMEOUT
             try:
                 available, windows = invoke_usage(binary, env, cwd, options, max(.1, timeout))
             except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
                 windows = None
-            after = identity(binary, env, cwd, options, timeout=max(.1, min(4, deadline - time.monotonic())))
+            after = identity(binary, env, cwd, options, timeout=max(.1, min(IDENTITY_TIMEOUT, deadline - time.monotonic())))
             if subject(after) != expected:
                 return changed_identity()
             summary = after

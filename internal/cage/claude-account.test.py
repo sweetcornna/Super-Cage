@@ -376,6 +376,29 @@ printf '%s\\n' "$@"
             quota = helper.read_quota(base)
         self.assertEqual(quota["seven_day"]["observed_at"], now - 3600)
         self.assertGreaterEqual(quota["five_hour"]["observed_at"], now)
+        # Statusline treats resets_at within SAME_WINDOW as the same window and
+        # rejects older windows more than SAME_WINDOW earlier.
+        reset = now + 18000
+        with patch.dict(os.environ, self.env):
+            (base / "quota.json").write_text(json.dumps({
+                "identity": self.subject, "observed_at": now - 60,
+                "five_hour": {"used_percentage": 50, "resets_at": reset - 1, "observed_at": now - 60},
+            }))
+            helper.save_usage(base, {"rate_limits": {"five_hour": {
+                "used_percentage": 30, "resets_at": reset,
+            }}}, self.subject, lambda: self.subject)
+            self.assertEqual(helper.read_quota(base)["five_hour"]["used_percentage"], 50)
+            self.assertEqual(helper.read_quota(base)["five_hour"]["observed_at"], now - 60)
+            helper.save_usage(base, {"rate_limits": {"five_hour": {
+                "used_percentage": 52, "resets_at": reset,
+            }}}, self.subject, lambda: self.subject)
+            self.assertEqual(helper.read_quota(base)["five_hour"]["used_percentage"], 52)
+            self.assertEqual(helper.read_quota(base)["five_hour"]["resets_at"], reset)
+            helper.save_usage(base, {"rate_limits": {"five_hour": {
+                "used_percentage": 80, "resets_at": reset - 2 * 3600,
+            }}}, self.subject, lambda: self.subject)
+            self.assertEqual(helper.read_quota(base)["five_hour"]["used_percentage"], 52)
+            self.assertEqual(helper.read_quota(base)["five_hour"]["resets_at"], reset)
 
     def test_cli_arguments_and_existing_statusline(self):
         args = self.run_helper("run", FIRST, "--model", "sonnet").stdout.splitlines()
@@ -754,6 +777,29 @@ else:
         self.assertEqual(query([weekly], EXIT="1")["usage_status"], "error")
         self.assertEqual(query([weekly], TURNS="1")["usage_status"], "error")
         self.assertEqual(json.loads(path.read_text()), stored)
+        # An active query with a 1s earlier truncated resets_at updates a
+        # statusline-cached window instead of being discarded as an older window.
+        week_reset = reset + 86400
+        self.run_helper("statusline", SECOND, data={"rate_limits": {
+            "five_hour": {"used_percentage": 40, "resets_at": reset},
+            "seven_day": {"used_percentage": 20, "resets_at": week_reset},
+        }})
+        second_path = self.home / ".local/share/cage/claude-accounts" / SECOND / "quota.json"
+        second_stored = json.loads(second_path.read_text())
+        second_stored["observed_at"] = second_stored["five_hour"]["observed_at"] = second_stored["seven_day"]["observed_at"] = old
+        second_path.write_text(json.dumps(second_stored))
+        refreshed = query([
+            {"kind": "session", "percent": 55, "resets_at": datetime.fromtimestamp(reset - 1, timezone.utc).replace(microsecond=900000).isoformat()},
+            {"kind": "weekly_all", "percent": 34.5, "resets_at": datetime.fromtimestamp(week_reset - 1, timezone.utc).replace(microsecond=900000).isoformat()},
+        ], SECOND)
+        self.assertEqual(refreshed["usage_status"], "reported")
+        self.assertEqual(refreshed["quota"]["five_hour"]["used_percentage"], 55)
+        self.assertEqual(refreshed["quota"]["five_hour"]["resets_at"], reset - 1)
+        self.assertGreater(refreshed["quota"]["five_hour"]["observed_at"], old)
+        self.assertEqual(refreshed["quota"]["seven_day"]["used_percentage"], 34.5)
+        self.assertEqual(refreshed["quota"]["seven_day"]["resets_at"], week_reset - 1)
+        self.assertGreater(refreshed["quota"]["seven_day"]["observed_at"], old)
+        self.assertGreater(refreshed["quota"]["observed_at"], old)
         changed = query([dict(session, percent=91)], SWAP="1")
         self.assertEqual(changed["usage_status"], "identity_changed")
         self.assertNotIn("quota", changed)

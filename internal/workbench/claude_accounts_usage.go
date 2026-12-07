@@ -9,6 +9,8 @@ import (
 const (
 	claudePanelLease    = 30 * time.Second
 	claudeUsageInterval = time.Minute
+	// Guest usage query deadline (55s) plus headroom for connection and process startup.
+	claudeUsageTimeout = 65 * time.Second
 )
 
 var errClaudeUsageBusy = errors.New("正在检查其他账号的额度，请稍后重试")
@@ -169,7 +171,7 @@ func (s *Server) checkClaudeUsage(parent context.Context, target claudeUsageTarg
 	if !unlocked {
 		return errClaudeAccessLost
 	}
-	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	ctx, cancel := context.WithTimeout(parent, claudeUsageTimeout)
 	stop := context.AfterFunc(epoch, cancel)
 	defer func() { stop(); cancel() }()
 	m := &s.claudeAccounts

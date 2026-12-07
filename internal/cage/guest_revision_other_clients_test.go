@@ -16,13 +16,14 @@ import (
 
 // guestRevisionAtOtherClientsBase is guestRevision() at the last intentional
 // guest component update (restore AutomationControlled browser launch flags for
-// Google sign-in and share/extend native-ime.py F24 probes so overlapping
-// status/begin calls do not drop Chinese IME input; shipped via 更新环境组件).
+// Google sign-in, share/extend native-ime.py F24 probes so overlapping
+// status/begin calls do not drop Chinese IME input, and accept fresh Claude
+// usage queries within a slow-guest time budget; shipped via 更新环境组件).
 // If this fails you changed a hashed input: either undo it, or, if the change
 // is a product decision that is meant to ship with 更新环境组件, set the new
 // value here in the same commit and say so in the message. Work on 其他客户端
 // never does.
-const guestRevisionAtOtherClientsBase = "569393a273c4e626210d932cb0f49b5bfbbfe60f0dd80c299524c31f3c492e92"
+const guestRevisionAtOtherClientsBase = "9e88a21cf8ab59ec25efac7b3b3bfa97fe7cf0d97e29e5968cd9f3e79bffbbc8"
 
 func TestGuestRevisionIsPinnedForOtherClients(t *testing.T) {
 	if got := guestRevision(); got != guestRevisionAtOtherClientsBase {
