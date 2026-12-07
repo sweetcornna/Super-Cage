@@ -88,7 +88,11 @@ func (s *Server) windowsCLIRequest(ctx context.Context, request map[string]any, 
 	if err != nil || len(data) > 4<<20 {
 		return errors.New("Windows Claude 请求无效")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	timeout := 15 * time.Second
+	if request["action"] == "account" && request["mode"] == "usage" {
+		timeout = claudeUsageTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	operation := "cli"
 	if s.windowsGuest.Remote() {
