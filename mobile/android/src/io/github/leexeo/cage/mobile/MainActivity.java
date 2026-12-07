@@ -1003,7 +1003,7 @@ public final class MainActivity extends Activity {
         // Same as the page background, so loading never flashes white.
         view.setBackgroundColor(palette.bg);
         WebView.setWebContentsDebuggingEnabled(false);
-        WebSettings settings = view.getSettings(); settings.setJavaScriptEnabled(true); settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
+        WebSettings settings = view.getSettings(); settings.setJavaScriptEnabled(true); settings.setDomStorageEnabled(true); settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
         settings.setUserAgentString(settings.getUserAgentString() + " CageMobile/1");
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW); settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         CookieManager.getInstance().setAcceptThirdPartyCookies(view,false);
