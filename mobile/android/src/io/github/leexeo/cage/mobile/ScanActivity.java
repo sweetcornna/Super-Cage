@@ -6,7 +6,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.hardware.Camera;
-import android.os.Bundle;
+import android.os.*;
 import android.view.*;
 import android.view.animation.LinearInterpolator;
 import android.widget.*;
@@ -22,6 +22,9 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
     private TextView message;
     private Finder finder;
     private final QRCodeReader reader = new QRCodeReader();
+    private HandlerThread decoderThread;
+    private Handler decoder;
+    private int previewWidth, previewHeight;
     private boolean resumed, finished;
     private static final int PERMISSION = 1;
     private static final int NIGHT = 0xff1f1e1d, CREAM = 0xfff3efe5, QUIET = 0xffaba597, CLAY = 0xffd97757;
@@ -29,6 +32,8 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        decoderThread=new HandlerThread("pairing-scan");decoderThread.start();
+        decoder=new Handler(decoderThread.getLooper());
         getWindow().getDecorView().setSystemUiVisibility(0);
         // Super Cage night palette: ink background, cream text, clay finder.
         getWindow().setStatusBarColor(NIGHT); getWindow().setNavigationBarColor(NIGHT);
@@ -70,38 +75,62 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
         try {
             camera=Camera.open();
             Camera.Parameters p=camera.getParameters();
-            if(p.getSupportedFocusModes()!=null && p.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
-                p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);camera.setParameters(p);
-            }
+            if(p.getSupportedFocusModes()!=null && p.getSupportedFocusModes().contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))
+                p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+            // QR modules need ~4-5 camera pixels; device defaults can be small and Camera1 preview tops out at 1080p.
+            Camera.Size best=null;
+            if(p.getSupportedPreviewSizes()!=null) for(Camera.Size s:p.getSupportedPreviewSizes())
+                if(s.width<=1920 && s.height<=1080 && (best==null || s.width*s.height>best.width*best.height)) best=s;
+            if(best!=null) p.setPreviewSize(best.width,best.height);
+            camera.setParameters(p);
+            p=camera.getParameters();
             Camera.CameraInfo info=new Camera.CameraInfo();Camera.getCameraInfo(0,info);
             int rotation=(info.orientation-getWindowManager().getDefaultDisplay().getRotation()*90+360)%360;
             camera.setDisplayOrientation(rotation);
             // Keep the camera image in proportion; the parent clips the overflow.
             Camera.Size size=p.getPreviewSize();
+            previewWidth=size.width;previewHeight=size.height;
             preview.post(() -> {
                 int width=(rotation%180==0)?size.width:size.height, height=(rotation%180==0)?size.height:size.width;
                 View parent=(View)preview.getParent();
                 float scale=Math.max((float)parent.getWidth()/width,(float)parent.getHeight()/height);
                 preview.setLayoutParams(new FrameLayout.LayoutParams(Math.round(width*scale),Math.round(height*scale),Gravity.CENTER));
             });
-            camera.setPreviewDisplay(preview.getHolder());camera.setPreviewCallback(this);camera.startPreview();finder.animateScan(true);
+            camera.setPreviewDisplay(preview.getHolder());
+            // One reusable buffer lets the camera drop frames while decoding without per-frame allocation.
+            camera.setPreviewCallbackWithBuffer(this);
+            camera.addCallbackBuffer(new byte[previewWidth*previewHeight*ImageFormat.getBitsPerPixel(p.getPreviewFormat())/8]);
+            camera.startPreview();finder.animateScan(true);
         } catch(Exception e){stop();finishWithError("无法打开相机，请重试或返回使用配对码。");}
     }
-    private void stop(){finder.animateScan(false);if(camera!=null){camera.setPreviewCallback(null);camera.release();camera=null;}}
+    private void stop(){finder.animateScan(false);if(camera!=null){camera.setPreviewCallbackWithBuffer(null);camera.release();camera=null;}}
+    private String decode(byte[] data,int width,int height){
+        try{
+            PlanarYUVLuminanceSource pixels=new PlanarYUVLuminanceSource(data,width,height,0,0,width,height,false);
+            return reader.decode(new BinaryBitmap(new HybridBinarizer(pixels))).getText();
+        } catch(ReaderException ignored){return null;} finally {reader.reset();}
+    }
     @Override public void onPreviewFrame(byte[] data,Camera source){
         if(data==null || isFinishing() || finished)return;
-        Camera.Size size=source.getParameters().getPreviewSize();
-        try{
-            PlanarYUVLuminanceSource pixels=new PlanarYUVLuminanceSource(data,size.width,size.height,0,0,size.width,size.height,false);
-            String code=reader.decode(new BinaryBitmap(new HybridBinarizer(pixels))).getText();
-            if(code.startsWith("CAGE1:") && code.length()<=4096){
-                finished=true;finder.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
-                setResult(RESULT_OK,new Intent().putExtra("code",code));finish();
-            } else message.setText("请扫描 Super Cage 配对二维码\n在电脑「设置 → 远程连接」中生成");
-        } catch(ReaderException ignored){} finally {reader.reset();}
+        int width=previewWidth, height=previewHeight;
+        decoder.post(() -> {
+            String code=decode(data,width,height);
+            runOnUiThread(() -> {
+                if(finished || isFinishing() || isDestroyed())return;
+                if(code!=null){
+                    if(code.startsWith("CAGE1:") && code.length()<=4096){
+                        finished=true;finder.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                        setResult(RESULT_OK,new Intent().putExtra("code",code));finish();return;
+                    }
+                    message.setText("请扫描 Super Cage 配对二维码\n在电脑「设置 → 远程连接」中生成");
+                }
+                if(camera==source)source.addCallbackBuffer(data);
+            });
+        });
     }
     @Override public void onResume(){super.onResume();resumed=true;start();}
     @Override public void onPause(){resumed=false;stop();super.onPause();}
+    @Override public void onDestroy(){decoderThread.quitSafely();super.onDestroy();}
     public void surfaceCreated(SurfaceHolder h){start();}
     public void surfaceChanged(SurfaceHolder h,int f,int w,int height){start();}
     public void surfaceDestroyed(SurfaceHolder h){stop();}
