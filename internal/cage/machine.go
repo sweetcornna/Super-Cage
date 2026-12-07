@@ -102,11 +102,8 @@ func bootBytes(total, balloon, blocks uint64, keeps, known bool) uint64 {
 	return total + balloon
 }
 
-// AutomaticLimits is the automatic allocation of a ballooned Linux guest: the
-// machine's boot memory less its reserve, whole GiB, at least 2 and at most
-// AutomaticMemoryCapGiB; vCPUs: all but one on a dedicated machine, all but a
-// quarter (at least two) on a desktop. The balloon target, not this ceiling,
-// decides what the guest holds.
+// AutomaticLimits gives a ballooned Linux guest half a desktop's memory and
+// CPUs, or the machine maximum on a dedicated host.
 func AutomaticLimits() (memoryGiB, cpus int) {
 	return automaticLimits(machineRole(), uint64(max(machineBootGiB(), 0))<<30, host.CPUs())
 }
@@ -114,6 +111,20 @@ func AutomaticLimits() (memoryGiB, cpus int) {
 // automaticLimits is AutomaticLimits for a machine of role with boot bytes
 // of memory and n CPUs.
 func automaticLimits(role string, boot uint64, n int) (memoryGiB, cpus int) {
+	memoryGiB, cpus = machineMaximum(role, boot, n)
+	if role == RoleDesktop {
+		if boot > 0 {
+			memoryGiB = min(max(int(boot/gib/2), 2), AutomaticMemoryCapGiB)
+		}
+		if n > 0 {
+			cpus = min(n, max(2, n/2))
+		}
+	}
+	return memoryGiB, cpus
+}
+
+// machineMaximum leaves the machine its reserve and caps guest memory.
+func machineMaximum(role string, boot uint64, n int) (memoryGiB, cpus int) {
 	memoryGiB = 4
 	if boot > 0 {
 		memoryGiB = int((boot - min(boot, machineReserve(role, boot))) >> 30)

@@ -25,8 +25,12 @@ func TestSavedAllocationOutsideTheRangeNeverRefusesAStart(t *testing.T) {
 	}
 	t.Setenv("CAGE_MACHINE_ROLE", RoleDesktop)
 	desktopMemory, desktopCPUs := ManualLimitRange()
-	if desktopMemory >= dedicatedMemory {
-		t.Fatalf("ranges: dedicated %d, desktop %d GiB", dedicatedMemory, desktopMemory)
+	if desktopMemory != 12 || desktopCPUs != 8 {
+		t.Fatalf("desktop manual range: %d GiB/%d CPUs", desktopMemory, desktopCPUs)
+	}
+	desktopSaved := ResourceAllocation{MemoryGiB: 12, CPUs: 8, Chosen: OriginUser}
+	if memory, cpus, _ := desktopSaved.Limits(); memory != 12 || cpus != 8 || desktopSaved.LimitsNotice() != "" {
+		t.Fatalf("saved desktop allocation changed to %d GiB/%d CPUs", memory, cpus)
 	}
 	memory, cpus, err := saved.Limits()
 	if err != nil || memory != desktopMemory || cpus != desktopCPUs {

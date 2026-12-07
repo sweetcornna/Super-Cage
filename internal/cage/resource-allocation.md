@@ -762,3 +762,42 @@ anything back. Now:
 | server without virtualisation (containers) | not affected | not affected (no QEMU, no elastic memory) |
 | desktop macOS / Windows | not affected (machine not measured) | unchanged, no reading beyond the fast path's GOOS check |
 | desktop Linux | not affected with automatic sizing (M < MemTotal) | fast path; with too little memory: no wait (no balloon), fallback or the sentence instead of QEMU's exit |
+
+## 9. Desktop machines (2026-12-07)
+
+### 9.1 What went wrong
+On a 16 GiB, 8-core Mac, 0.1.16 raised automatic sizing from 8 GiB and 4 vCPUs to 12 GiB and 6 vCPUs.
+macOS and Windows supply no measured available memory. A severe guest sample sent the balloon target straight
+to the maximum. Reclaim started after 30 s of headroom, or 10 s with quiet CPUs. Repeated bursts took memory
+from desktop applications and gave it back between bursts.
+
+### 9.2 As built
+1. A desktop gives a ballooned guest half its boot memory in whole GiB (2–32 GiB) and half its logical CPUs,
+   rounded down (at least two if present). The manual range still uses the larger of the host share and the
+   machine maximum. Saved manual settings retain their range.
+2. On an unmeasured machine a severe sample grows by half the current target or 2 GiB, whichever is larger,
+   and covers current demand within the ceiling. An early host warning halves the guest maximum down to its floor.
+3. Desktop idle reclaim holds peak demand for five minutes after the last equal or higher sample. So does the
+   return under an early warning on an unmeasured machine (machine_smaller: its halved capacity is an estimate).
+   Host pressure bypasses the hold, and a new guest boot clears it.
+4. At the automatic limit, advice gives the larger manual maximum when available and points to Settings.
+   The user can restart the environment after saving the change.
+
+### 9.3 Simulation
+TestDesktopGuestPlanWithBursts starts at 8 GiB on a 16 GiB desktop. Every 2 s the guest reflects the previous
+target, with 256 MiB outside MemTotal. From 60 s, a 3 GiB working set grows by 1.5 GiB for 40 s every 90 s.
+The guest CPUs are quiet between bursts.
+
+| Host | First 20 min, target changes | Mean target | Target after 10 more idle min | Demand then |
+|---|---:|---:|---:|---:|
+| calm | 7 | 6.21 GiB | 4.50 GiB | 4.25 GiB |
+| early warning | 2 | 5.20 GiB | 4.25 GiB | 4.25 GiB |
+
+Before this change, a comparable trace against the 0.1.36 rule moved the target 114 times in 20 minutes, between
+4.5 GiB and the 12 GiB maximum, with 13 samples at zero headroom; the same rule under an 8 GiB manual maximum moved
+it 113 times. Under the early warning, the hold in machine_smaller is what keeps the count at 2 (27 without it).
+
+### 9.4 Not verified
+The cause is inferred from the code, one user report (manual 4 vCPUs / 8 GiB removed the lag on a Mac) and the
+simulation above; it was not reproduced. Ceiling, vCPUs and balloon churn change together, so no single cause is
+isolated. Desktop responsiveness, host swap and balloon timing on a real Mac or Windows machine are not measured.

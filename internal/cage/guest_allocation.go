@@ -18,6 +18,8 @@ const (
 	// it is; each further failure grows it one guestFailureStep.
 	guestFailureHold = 2
 	guestFailureStep = gib
+	// desktopDemandHold matches Level A's memoryDemandHold.
+	desktopDemandHold = 5 * time.Minute
 	// governorFresh is how far the governor's report may lag the probe.
 	governorFresh = 10 * time.Second
 )
@@ -86,8 +88,8 @@ func (p *memoryPolicy) guestDemand(s ResourceSample, swapIn bool) uint64 {
 // resident memory plus what the machine has available, less a margin that
 // stays below the gateway's smallest headroom (1 GiB), so a machine parked at
 // its working set plus headroom never pins the guest. Without an available
-// figure (macOS, Windows) it is the maximum, or the old half share while the
-// machine reports an early pressure warning.
+// figure (macOS, Windows), an early pressure warning halves the maximum,
+// down to the guest's floor.
 func (p *memoryPolicy) machineCapacity(s ResourceSample, known bool, m MachineMemory) uint64 {
 	capacity := p.maximum
 	switch {
@@ -110,8 +112,8 @@ func (p *memoryPolicy) machineCapacity(s ResourceSample, known bool, m MachineMe
 		} else {
 			capacity = 0
 		}
-	case m.Elevated && m.Boot > 0:
-		capacity = min(capacity, max(2*gib, roundDownUnit(m.Boot/2)))
+	case m.Elevated:
+		capacity = min(capacity, max(min(2*gib, p.maximum), roundDownUnit(p.maximum/2)))
 	}
 	return capacity
 }
@@ -154,6 +156,13 @@ func (p *memoryPolicy) plan(in guestInput) guestPlan {
 		p.resident = s.Total - s.Free
 	}
 	demand := p.guestDemand(s, in.swapIn)
+	floor := demand
+	if in.machine.Role == RoleDesktop && !in.machine.Pressure {
+		if demand >= p.held || in.now.Sub(p.heldAt) >= desktopDemandHold {
+			p.held, p.heldAt = demand, in.now
+		}
+		floor = max(demand, p.held)
+	}
 	pressure, severe := guestPressure(s)
 	capacity := p.machineCapacity(s, true, in.machine)
 	// Growth stays within what the machine can back. Where the machine's
@@ -179,9 +188,10 @@ func (p *memoryPolicy) plan(in guestInput) guestPlan {
 		case in.machine.Pressure:
 			result.wanted, result.reason = demand, "machine_short_waiting"
 		case severe:
-			// Only an imminent out-of-memory condition justifies the whole
-			// budget at once (where the machine's memory is not measured).
 			grown := roundUpUnit(p.target + max(2*gib, p.target/2))
+			if !in.machine.Measured {
+				ceiling = min(ceiling, max(demand, grown))
+			}
 			result.target, result.wanted, result.reason = max(p.target, ceiling), min(p.maximum, max(demand, grown)), "guest_severe"
 		case pressure:
 			// Grow geometrically instead of jumping to the maximum: a short
@@ -205,13 +215,15 @@ func (p *memoryPolicy) plan(in guestInput) guestPlan {
 		// grew): give back what the machine cannot back, at once, before it
 		// swaps. Where the machine is measured, down to the guest's working
 		// set plus a cushion, never below it, telling the outer level the
-		// rest of the demand; elsewhere down to the demand.
+		// rest of the demand; elsewhere down to the demand, or to a desktop's
+		// held demand while only the early warning lasts (its capacity is an
+		// estimate; host pressure skips the hold).
 		p.idleSince = time.Time{}
-		floor := demand
+		shrinkTo := floor
 		if in.machine.Measured {
-			floor = min(demand, max(min(2*gib, p.maximum), roundUpUnit(s.Total-min(s.Total, s.Available)+guestUnit)))
+			shrinkTo = min(demand, max(min(2*gib, p.maximum), roundUpUnit(s.Total-min(s.Total, s.Available)+guestUnit)))
 		}
-		result.target, result.wanted, result.reason = min(p.target, max(floor, capacity)), demand, "machine_smaller"
+		result.target, result.wanted, result.reason = min(p.target, max(shrinkTo, capacity)), demand, "machine_smaller"
 		if demand > capacity {
 			result.shortBytes = demand - capacity
 		}
@@ -220,7 +232,7 @@ func (p *memoryPolicy) plan(in guestInput) guestPlan {
 	}
 	result.wanted = demand
 	p.short = 0
-	if demand+512*mib > p.target {
+	if floor+512*mib > p.target {
 		p.idleSince = time.Time{}
 		return result
 	}
@@ -245,13 +257,13 @@ func (p *memoryPolicy) plan(in guestInput) guestPlan {
 		return result
 	}
 	// Reclaim a quarter of the excess per probe (at least 256 MiB), half of it
-	// for a short machine or a quiet guest. Never below the demand.
-	step := (p.target - demand) / 4
+	// for a short machine or a quiet guest. Keep the desktop's held demand.
+	step := (p.target - floor) / 4
 	if in.machine.Pressure || in.quiet {
-		step = (p.target - demand) / 2
+		step = (p.target - floor) / 2
 	}
 	step = max(guestUnit, step/guestUnit*guestUnit)
-	result.target, result.reason = max(demand, p.target-step), "reclaim_idle"
+	result.target, result.reason = max(floor, p.target-step), "reclaim_idle"
 	return result
 }
 

@@ -71,7 +71,7 @@ func TestMemoryPolicyBurstIdleAndHostPressure(t *testing.T) {
 	gib := uint64(1 << 30)
 	p := memoryPolicy{maximum: 12 * gib, target: 4 * gib}
 	busy := ResourceSample{Total: 4*gib - 128<<20, Available: 128 << 20}
-	if got := p.next(now, busy, false, false); got != 12*gib {
+	if got := p.next(now, busy, false, false); got != 6*gib {
 		t.Fatalf("burst gets %d", got)
 	}
 	// A short host still lets a guest on the edge of OOM out of its pressure,
@@ -169,10 +169,11 @@ func TestAutomaticAllocationFollowsTheMachine(t *testing.T) {
 		{RoleDedicated, 15, 8, 13, 7, 7},
 		{RoleDedicated, 4, 2, 3, 1, 2},
 		{RoleDedicated, 2, 1, 2, 1, 2},
-		{RoleDesktop, 16, 10, 12, 8, 8},
-		{RoleDesktop, 32, 10, 24, 8, 12},
-		{RoleDesktop, 64, 16, 32, 12, 24},
-		{RoleDesktop, 8, 8, 4, 6, 4},
+		{RoleDesktop, 16, 10, 8, 5, 8},
+		{RoleDesktop, 24, 15, 12, 7, 9},
+		{RoleDesktop, 32, 10, 16, 5, 12},
+		{RoleDesktop, 64, 16, 32, 8, 24},
+		{RoleDesktop, 8, 8, 4, 4, 4},
 		{RoleDesktop, 4, 4, 2, 2, 2},
 	} {
 		t.Setenv("CAGE_MACHINE_ROLE", tc.role)
@@ -185,12 +186,13 @@ func TestAutomaticAllocationFollowsTheMachine(t *testing.T) {
 		if legacy, _, err := (ResourceAllocation{Automatic: true}).LegacyLimits(); err != nil || legacy != tc.legacyM {
 			t.Fatalf("legacy automatic on %d GiB: %d %v", tc.host, legacy, err)
 		}
-		// An explicit allocation may use the automatic maximum or the host
+		// An explicit allocation may use the machine maximum or the host
 		// share, whichever is larger, and nothing above.
 		share, shareCPUs := ResourceLimits()
-		maxMemory, maxCPUs := max(share, tc.memory), max(shareCPUs, tc.vcpus)
-		if memory, _, err := (ResourceAllocation{MemoryGiB: maxMemory, CPUs: maxCPUs}).Limits(); err != nil || memory != maxMemory {
-			t.Fatalf("manual allocation at the range end rejected: %d %v", memory, err)
+		machineMemory, machineCPUs := machineMaximum(tc.role, uint64(tc.host)*gib, tc.cpus)
+		maxMemory, maxCPUs := max(share, machineMemory), max(shareCPUs, machineCPUs)
+		if memory, cpus, err := (ResourceAllocation{MemoryGiB: maxMemory, CPUs: maxCPUs}).Limits(); err != nil || memory != maxMemory || cpus != maxCPUs {
+			t.Fatalf("manual allocation at the range end: %d/%d %v", memory, cpus, err)
 		}
 		if err := (ResourceAllocation{MemoryGiB: maxMemory + 1, CPUs: 1}).Validate(); err == nil {
 			t.Fatal("manual allocation above the range accepted")
@@ -332,7 +334,7 @@ func TestResourceManagerSendsLimitsAndTellsTheGateway(t *testing.T) {
 	readMachine = func() MachineMemory {
 		return MachineMemory{Total: 6 << 30, Boot: 6 << 30, Available: 512 << 20, Measured: true, Role: RoleDedicated}
 	}
-	allocationContext = func(string) (uint64, bool) { return 4 << 30, false }
+	allocationContext = func(string) (uint64, uint64, bool) { return 4 << 30, 4 << 30, false }
 	sample := func(uptime float64) string {
 		return fmt.Sprintf("MemTotal: %d kB\nMemFree: 65536 kB\nMemAvailable: 131072 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\noom_kill 0\npswpin 0\nsome avg10=20.00 avg60=0 total=1\ncpu 10 0 5 20 2 0 0 0 0 0\nboot 12345678-1234-1234-1234-123456789012\nuptime %.1f 1.0\ngovernor 1 %.1f\nclass control 400000000 0 500000000 0 0\nclass sessions 900000000 12 1100000000 0 0\nclass browser 1500000000 30 0 1600000000 1800000000\n", (3<<30)>>10, uptime, uptime)
 	}
@@ -390,7 +392,7 @@ func TestResourceStatusStaysWithinItsReadLimit(t *testing.T) {
 	sample := ResourceSample{Total: 6 << 30, Available: 1 << 30, Boot: strings.Repeat("b", 36)}
 	status := ResourceStatus{Version: 1, Maximum: 6 << 30, Target: 6 << 30, Guest: &sample, Machine: &MachineMemory{Total: 8 << 30, Boot: 8 << 30, Role: RoleDedicated},
 		Classes: []GuestClass{{Name: "control", Current: 1 << 30}, {Name: "sessions", Current: 1 << 30}, {Name: "browser", Current: 4 << 30, High: 4 << 30, Max: 5 << 30}},
-		Advice: &ResourceAdvice{Message: "环境内存已用满手动设置的 32 GB。改为自动（推荐）后可以调到 32 GB，需要重启环境。", MemoryBytes: 32 << 30, RestartRequired: true},
+		Advice:  &ResourceAdvice{Message: "环境内存已用满手动设置的 32 GB。改为自动（推荐）后可以调到 32 GB，需要重启环境。", MemoryBytes: 32 << 30, RestartRequired: true},
 		Summary: "主机和环境的内存都紧张，环境只增加到刚好够用的 32 GB。", NextAction: "关闭主机上暂时不用的程序，环境可以获得更多内存。",
 		Error: "读取资源用量失败：" + strings.Repeat("原因", 100) + "。暂时保持当前内存分配，恢复读取后自动继续；若持续出现，请在设置中导出诊断包。"}
 	data, err := json.Marshal(status)
