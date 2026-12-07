@@ -65,17 +65,16 @@ func TestGuestPlanFollowsTheMachine(t *testing.T) {
 	if plan.reason != "guest_severe" || plan.target != 4*gib || plan.shortBytes == 0 || !plan.short {
 		t.Fatalf("severe on a starved machine %+v", plan)
 	}
-	// Where the machine's memory is not measured, a guest in trouble gets
-	// its demand.
+	// Without a measured capacity a severe guest grows one step.
+	p = memoryPolicy{maximum: 12 * gib, target: 4 * gib}
 	plan = p.plan(guestInput{now: now, ok: true, sample: guestSample(4*gib, 4*gib-100*mib, 0), machine: MachineMemory{Total: 16 * gib, Boot: 16 * gib}})
-	if plan.reason != "guest_severe" || plan.target < plan.demand {
+	if plan.reason != "guest_severe" || plan.target != 6*gib || plan.target >= p.maximum || plan.target < plan.demand {
 		t.Fatalf("severe on an unmeasured machine %+v", plan)
 	}
-	// macOS or Windows under an early warning: growth stops at the old half
-	// share, and a guest above it returns its excess.
+	// An early warning halves the guest maximum. Return the excess at once.
 	p = memoryPolicy{maximum: 12 * gib, target: 12 * gib}
 	plan = p.plan(guestInput{now: now, ok: true, sample: guestSample(12*gib, 3*gib, 0), machine: MachineMemory{Total: 16 * gib, Boot: 16 * gib, Elevated: true}})
-	if plan.capacity != 8*gib || plan.target != 8*gib || plan.reason != "machine_smaller" {
+	if plan.capacity != 6*gib || plan.target != 6*gib || plan.reason != "machine_smaller" {
 		t.Fatalf("elevated desktop plan %+v", plan)
 	}
 }
@@ -145,21 +144,33 @@ func TestGuestShortAdvice(t *testing.T) {
 	s := ResourceSample{Total: 3049803776, Available: 48779264, Stall: 2.88, Boot: strings.Repeat("b", 36)}
 	plan := p.plan(guestInput{now: now, ok: true, sample: s, machine: linuxMachine(8*gib, 4*gib)})
 	var status ResourceStatus
-	explain(&status, plan, 3*gib, 6*gib, false, 0)
+	explain(&status, plan, 3*gib, 6*gib, 8*gib, false, 0)
 	if !status.Short || status.LimitedBy != "maximum" || status.Advice == nil || status.Advice.Message != "可以把内存调到 6 GB，需要重启环境。" || !status.Advice.RestartRequired || status.Advice.MemoryBytes != 6*gib {
 		t.Fatalf("advice %+v %+v", status, status.Advice)
 	}
 	// The guest then stops answering: the advice stays.
 	failed := p
-	explain(&status, failed.plan(guestInput{now: now, machine: linuxMachine(8*gib, 4*gib)}), 3*gib, 6*gib, false, 1)
+	explain(&status, failed.plan(guestInput{now: now, machine: linuxMachine(8*gib, 4*gib)}), 3*gib, 6*gib, 8*gib, false, 1)
 	if !status.Short || status.Advice == nil || status.Advice.MemoryBytes != 6*gib || status.Reason != "sample_failed_hold" || status.NextAction != status.Advice.Message {
 		t.Fatalf("advice lost on a failed sample %+v", status)
 	}
-	explain(&status, plan, 3*gib, 6*gib, true, 0)
+	explain(&status, plan, 3*gib, 6*gib, 8*gib, true, 0)
 	if status.Advice == nil || !strings.Contains(status.Advice.Message, "改为自动（推荐）") {
 		t.Fatalf("manual advice %+v", status.Advice)
 	}
-	explain(&status, plan, 3*gib, 3*gib, false, 0)
+	for _, tc := range []struct {
+		manual  bool
+		message string
+	}{
+		{false, "环境内存已用满自动分配的 3 GB。可以在资源设置中改为手动，最多调到 4 GB（主机自己可用的内存会相应减少），需要重启环境。"},
+		{true, "环境内存已用满手动设置的 3 GB。可以在资源设置中调高，最多调到 4 GB（主机自己可用的内存会相应减少），需要重启环境。"},
+	} {
+		explain(&status, plan, 3*gib, 3*gib, 4*gib, tc.manual, 0)
+		if status.Advice == nil || status.Advice.Message != tc.message || status.Advice.MemoryBytes != 4*gib || status.Advice.RestartRequired {
+			t.Fatalf("advice below the manual limit (manual=%t): %+v", tc.manual, status.Advice)
+		}
+	}
+	explain(&status, plan, 3*gib, 3*gib, 3*gib, false, 0)
 	if status.Advice == nil || status.Advice.RestartRequired {
 		t.Fatalf("advice at this machine's limit %+v", status.Advice)
 	}
@@ -279,5 +290,57 @@ func TestGuestPlanStableUnderConstantUse(t *testing.T) {
 	}
 	if last < 3*gib+gib || last > 3*gib+gib+768*mib || changes > 12 {
 		t.Fatalf("settled at %d MiB after %d changes", last>>20, changes)
+	}
+}
+
+func TestDesktopGuestPlanWithBursts(t *testing.T) {
+	const active = 20 * time.Minute
+	const interval = 2 * time.Second
+	// The same bursts on a calm desktop and under the host's early warning
+	// (macOS warn, Windows below a fifth free), which halves the capacity.
+	for _, elevated := range []bool{false, true} {
+		start := time.Unix(1e9, 0)
+		p := memoryPolicy{maximum: 8 * gib, target: 8 * gib}
+		machine := MachineMemory{Role: RoleDesktop, Boot: 16 * gib, Total: 16 * gib, Elevated: elevated}
+		var changes int
+		var sum, demand uint64
+		for elapsed := time.Duration(0); elapsed < active+10*time.Minute; elapsed += interval {
+			burst := elapsed >= time.Minute && elapsed < active && (elapsed-time.Minute)%(90*time.Second) < 40*time.Second
+			used := 3 * gib
+			if burst {
+				used += 1536 * mib
+			}
+			// The next sample reflects the target, less 256 MiB outside MemTotal.
+			total := p.target - 256*mib
+			s := guestSample(total, min(used, total), 0)
+			s.Balloon = p.maximum - p.target
+			in := guestInput{now: start.Add(elapsed), ok: true, sample: s, quiet: !burst, machine: machine}
+			if elapsed == active {
+				// Compare the same inter-burst sample under host pressure, while
+				// the last peak is still held. Keep the idle replay independent.
+				shortHost, probe := p, in
+				probe.machine.Pressure = true
+				plan := shortHost.plan(probe)
+				if (plan.reason != "reclaim_idle" && plan.reason != "machine_smaller") || plan.target >= p.held || plan.target < plan.demand {
+					t.Fatalf("elevated=%t: host pressure with %d MiB held: %+v", elevated, p.held/mib, plan)
+				}
+			}
+			plan := p.plan(in)
+			if plan.target > p.maximum {
+				t.Fatalf("elevated=%t: at %v target %d exceeds maximum %d", elevated, elapsed, plan.target, p.maximum)
+			}
+			if elapsed < active {
+				sum += plan.target
+				if plan.target != p.target {
+					changes++
+				}
+			}
+			p.target, demand = plan.target, plan.demand
+		}
+		t.Logf("elevated=%t, 20 min: %d target changes, mean target %.2f GiB; after 10 min idle: target %.2f GiB, demand %.2f GiB",
+			elevated, changes, float64(sum)/float64(active/interval)/float64(gib), float64(p.target)/float64(gib), float64(demand)/float64(gib))
+		if changes > 10 || p.target > demand+512*mib {
+			t.Fatalf("elevated=%t: %d target changes, idle target %d MiB, demand %d MiB", elevated, changes, p.target/mib, demand/mib)
+		}
 	}
 }

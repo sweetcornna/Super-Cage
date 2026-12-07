@@ -220,6 +220,8 @@ type ResourceAdvice struct {
 type memoryPolicy struct {
 	maximum, target uint64
 	idleSince       time.Time
+	held            uint64
+	heldAt          time.Time
 	failures        int
 	// resident is what the guest held at the last good sample, short what
 	// the outer level was last told the machine lacks.
@@ -236,7 +238,7 @@ func gb(size uint64) string {
 
 // explain fills the status's explanation from a plan. manual is set for an
 // explicitly chosen allocation, possible is the automatic maximum.
-func explain(status *ResourceStatus, plan guestPlan, maximum, possible uint64, manual bool, failures int) {
+func explain(status *ResourceStatus, plan guestPlan, maximum, possible, manualMaximum uint64, manual bool, failures int) {
 	status.Capacity, status.Demand, status.Wanted, status.Reason, status.Failures = plan.capacity, plan.demand, plan.wanted, plan.reason, failures
 	failed := plan.reason == "sample_failed_hold" || plan.reason == "sample_failed_grow"
 	if !failed {
@@ -285,6 +287,12 @@ func explain(status *ResourceStatus, plan guestPlan, maximum, possible uint64, m
 			status.Advice = &ResourceAdvice{Message: "环境内存已用满手动设置的 " + gb(maximum) + "。改为自动（推荐）后可以调到 " + gb(possible) + "，需要重启环境。", MemoryBytes: possible, RestartRequired: true}
 		case possible > maximum:
 			status.Advice = &ResourceAdvice{Message: "可以把内存调到 " + gb(possible) + "，需要重启环境。", MemoryBytes: possible, RestartRequired: true}
+		case manualMaximum > maximum:
+			message := "环境内存已用满自动分配的 " + gb(maximum) + "。可以在资源设置中改为手动"
+			if manual {
+				message = "环境内存已用满手动设置的 " + gb(maximum) + "。可以在资源设置中调高"
+			}
+			status.Advice = &ResourceAdvice{Message: message + "，最多调到 " + gb(manualMaximum) + "（主机自己可用的内存会相应减少），需要重启环境。", MemoryBytes: manualMaximum, RestartRequired: false}
 		default:
 			status.Advice = &ResourceAdvice{Message: "环境已用到这台机器能给的 " + gb(maximum) + "。请关闭不用的浏览器标签页或会话，或换一台内存更大的机器。"}
 		}
@@ -312,17 +320,17 @@ type machineMemoryReport struct {
 }
 
 // allocationContext is what the host agent learns once at start from the
-// environment's settings: the automatic maximum and whether the user chose
-// the allocation.
-var allocationContext = func(profile string) (possible uint64, manual bool) {
+// environment's settings: the automatic and manual maxima and whether the
+// user chose the allocation.
+var allocationContext = func(profile string) (possible, manualMaximum uint64, manual bool) {
 	memory, _ := AutomaticLimits()
-	possible = uint64(memory) << 30
+	manualMemory, _ := ManualLimitRange()
 	if profile != "" {
 		if allocation, err := LoadResourceAllocation(filepath.Join(profile, "config.json")); err == nil {
 			manual = !allocation.Effective().Automatic
 		}
 	}
-	return possible, manual
+	return uint64(memory) << 30, uint64(manualMemory) << 30, manual
 }
 
 // agentProfile is the profile directory of the environment whose instance
@@ -351,7 +359,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 		defer close(done)
 		p := memoryPolicy{maximum: maximum, target: maximum}
 		status := ResourceStatus{Version: 1, PID: os.Getpid(), Maximum: maximum, Target: maximum, CPUs: cpus}
-		possible, manual := allocationContext(agentProfile(dir))
+		possible, manualMaximum, manual := allocationContext(agentProfile(dir))
 		status.Possible = possible
 		var previous ResourceSample
 		var bootTotal uint64
@@ -420,6 +428,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 				}
 				if previous.Boot != sample.Boot {
 					p.idleSince = time.Time{}
+					p.held = 0
 				}
 				swapIn := previous.Boot == sample.Boot && sample.swapInsKnown && previous.swapInsKnown && sample.swapIns > previous.swapIns
 				plan = p.plan(guestInput{now: now, sample: sample, ok: true, swapIn: swapIn, quiet: quiet, machine: machine})
@@ -438,7 +447,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 				limitsPending = planGuestClasses(min(maximum, max(plan.capacity, plan.demand)), sample.classes).script()
 				previous = sample
 			}
-			explain(&status, plan, maximum, possible, manual, p.failures)
+			explain(&status, plan, maximum, possible, manualMaximum, manual, p.failures)
 			if ctx.Err() != nil {
 				return
 			}

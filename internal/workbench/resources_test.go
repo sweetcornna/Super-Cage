@@ -25,9 +25,8 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 			t.Fatalf("startup limits = %d/%d, %v", m, c, err)
 		}
 	}
-	// Automatic on a 24 GiB, 10-thread desktop: all but a quarter of the
-	// memory (at least 4 GiB stays) and all but a quarter of the threads.
-	check(18, 8)
+	// Automatic uses half the memory and threads on this 24 GiB, 10-thread desktop.
+	check(12, 5)
 	for _, body := range []string{
 		`{"allocation":{"automatic":false,"memory_gib":0,"cpus":2}}`,
 		`{"allocation":{"automatic":false,"memory_gib":19,"cpus":2}}`,
@@ -37,7 +36,7 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 		if w := request(s, "POST", "/api/environment/resources", s.origin, body, true); w.Code == 200 {
 			t.Fatalf("accepted invalid allocation: %s", body)
 		}
-		check(18, 8)
+		check(12, 5)
 	}
 	before, _ := os.ReadFile(s.configPath)
 	if w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":false,"memory_gib":4,"cpus":2}}`, true); w.Code != 200 {
@@ -67,7 +66,7 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 	if w = request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":true}}`, true); w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	check(18, 8)
+	check(12, 5)
 }
 
 // A value chosen while the machine counted as dedicated (a headless cage

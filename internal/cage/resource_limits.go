@@ -92,7 +92,7 @@ func AutomaticMemoryGiB(shareGiB int) int {
 
 // Limits is the boot-time maximum and vCPUs of a ballooned Linux guest. An
 // automatic allocation follows the machine (AutomaticLimits); an explicit one
-// is taken as it is, within the larger of the host share and the automatic
+// is taken as it is, within the larger of the host share and the machine
 // maximum. A saved value outside that range is brought into it, never
 // refused (LimitsNotice says so): the range depends on the machine's role,
 // so a value saved by a headless cage serve may exceed what the desktop app
@@ -140,11 +140,11 @@ func (a ResourceAllocation) limits() (memory, cpus int, clamped bool) {
 }
 
 // ManualLimitRange is the largest explicit allocation: the host share or the
-// automatic maximum, whichever is larger.
+// machine maximum, whichever is larger.
 func ManualLimitRange() (memory, cpus int) {
 	memory, cpus = ResourceLimits()
-	automaticMemory, automaticCPUs := AutomaticLimits()
-	return max(memory, automaticMemory), max(cpus, automaticCPUs)
+	machineMemory, machineCPUs := machineMaximum(machineRole(), uint64(max(machineBootGiB(), 0))<<30, host.CPUs())
+	return max(memory, machineMemory), max(cpus, machineCPUs)
 }
 
 // LegacyLimits is the sizing before machine-following automatic sizing:
