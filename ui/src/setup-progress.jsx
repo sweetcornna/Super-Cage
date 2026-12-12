@@ -25,7 +25,7 @@ export function SetupProgress({ job, onDetails, onStop, onRetry, disconnected })
   const Icon = stage?.[2] || Box;
   const hasBytes = Number.isFinite(received) && received >= 0;
   const knownSize = hasBytes && Number.isFinite(total) && total > 0 && received <= total;
-  const percent = knownSize ? Math.floor(received / total * 100) : null;
+  const percent = knownSize ? Math.floor(received * 100 / total) : null;
   const failed = Boolean(job.error);
   const waitingForWindows = windows && operation === "oobe";
   const canContinue = failed || (waitingForWindows && !job.running);
@@ -48,7 +48,7 @@ export function SetupProgress({ job, onDetails, onStop, onRetry, disconnected })
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}
         aria-valuetext={knownSize ? `${percent}%，${meter}` : meter || undefined}
         className={knownSize ? "setup-meter" : "setup-meter setup-meter-active"}>
-        <span style={knownSize ? { width: `${received / total * 100}%` } : undefined} />
+        <span style={knownSize ? { width: `${received * 100 / total}%` } : undefined} />
       </div>}
       {windows && operation === "account" && <p className="setup-transfer-hint">为虚拟 Windows 设置新的本地管理员名称和密码。安装后用此账户登录客机，并在继续安装时再次输入。</p>}
       {waitingForWindows && <p className="setup-transfer-hint">在虚拟机连接（VMConnect）窗口选择 Windows 版本、磁盘和区域，使用安装前设置的本地管理员登录桌面，再回到 Super Cage 继续。本轮 PowerShell 创建窗口会自动关闭。</p>}

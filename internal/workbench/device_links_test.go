@@ -170,6 +170,7 @@ func readPrivateJoined(t *testing.T, s *Server) joinedComputersRecord {
 // A workload serving its own window joins a host of today's build with the
 // long code, as that host's one phone, and opens it in the window.
 func TestJoinedComputerOpensTodaysHostAsItsPhone(t *testing.T) {
+	t.Parallel()
 	relayOrigin, joinerHits := deviceTestRelay(t)
 	host := deviceTestHost(t, relayOrigin)
 	s := testServer(t)
@@ -340,6 +341,7 @@ func mustJSON(v any) []byte {
 // The host removing this computer cuts the link at once; opening it again
 // says the computer cannot be reached.
 func TestJoinedComputerRemovedByTheHost(t *testing.T) {
+	t.Parallel()
 	relayOrigin, _ := deviceTestRelay(t)
 	host := deviceTestHost(t, relayOrigin)
 	s := testServer(t)

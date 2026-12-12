@@ -78,7 +78,6 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
   const [filter, setFilter] = useState("all");
   const [project, setProject] = useState("");
   const [selected, setSelected] = useState(new Set());
-  const [bulkConfirm, setBulkConfirm] = useState(null);
   const [resultMessage, setResultMessage] = useState("");
   const windowVisible = useWindowVisibility();
   const [progress, setProgress] = useState(null);
@@ -94,7 +93,7 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
         if (live) {
           const list = result.sessions || [];
           setSessions(list); setReadError(result.notice || "");
-          setSelected(previous => new Set([...previous].filter(id => list.some(session => session.id === id))));
+          setSelected(previous => previous.size ? new Set(list.filter(item => previous.has(item.id)).map(item => item.id)) : previous);
         }
       } catch (error) { if (live) setReadError(error.message); }
       if (live) timer = setTimeout(load, 5000);
@@ -117,18 +116,17 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
       }
       setSessions(list => list.filter(item => !completed.has(item.id)));
       setSelected(previous => new Set([...previous].filter(id => !completed.has(id))));
+      if (completed.size || confirming === "bulk") setConfirming("");
       if (completed.size) {
-        setConfirming("");
         setResultMessage(`已${operation === "restore" ? "取消归档" : "永久删除"} ${completed.size} 个会话。`);
         sessionsChanged();
       }
-      setBulkConfirm(null);
       if (failures.length) setError(`${failures.length} 个会话处理失败：${failures.map(({session,message}) => `“${session.title || "新会话"}”：${message}`).join("；")}`);
       if (operation === "restore") for (const id of completed) onRestored?.(id);
     } finally { setBusy(false); setProgress(null); }
   };
   const resetSelection = (setter, value) => {
-    setter(value); setSelected(new Set()); setBulkConfirm(null); setConfirming(""); setResultMessage("");
+    setter(value); setSelected(new Set()); setConfirming(""); setResultMessage("");
   };
   const toggleSelection = items => {
     const all = items.every(item => selected.has(item.id));
@@ -137,9 +135,11 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
       for (const item of items) { if (all) next.delete(item.id); else next.add(item.id); }
       return next;
     });
-    setBulkConfirm(null); setConfirming(""); setResultMessage("");
+    setConfirming(""); setResultMessage("");
   };
   const projects = [...new Set(sessions?.map(session => session.workspace) || [])];
+  const names = projects.map(projectLabel), unique = new Map();
+  for (const name of names) unique.set(name, !unique.has(name));
   const selectedProject = projects.includes(project) ? project : "";
   const search = query.trim().toLocaleLowerCase();
   const groups = new Map();
@@ -153,6 +153,12 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
   const visible = [...groups.values()].flat();
   const selectedItems = visible.filter(session => selected.has(session.id));
   const hasDeleting = selectedItems.some(session => session.deleting);
+  const confirmBulk = () => {
+    // Polling may hide rows without changing the filter. Only the rows
+    // visible at this click can remain selected through confirmation.
+    setSelected(new Set(selectedItems.map(item => item.id)));
+    setConfirming("bulk");
+  };
   return <section className="archived-sessions" aria-label="已归档会话">
     <h2 className="archive-page-title">已归档会话</h2>
     <div className="archive-toolbar">
@@ -166,7 +172,7 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
       <InlineSelect aria-label="项目筛选" value={selectedProject} disabled={busy} onValueChange={value => resetSelection(setProject, value)}
         displayLabel={<span className="archive-filter-label"><Folder size={17}/><span>{selectedProject ? projectLabel(selectedProject) : "所有项目"}</span></span>}>
         <option value="">所有项目</option>
-        {projects.map(path => <option key={path} value={path}>{projects.some(other => other !== path && projectLabel(other) === projectLabel(path)) ? path : projectLabel(path)}</option>)}
+        {projects.map((path, i) => <option key={path} value={path}>{unique.get(names[i]) ? names[i] : path}</option>)}
       </InlineSelect>
     </div>
     {visible.length > 0 && <div className="archive-bulk-toolbar" role="group" aria-label="批量处理会话">
@@ -175,16 +181,16 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
       <div className="archived-session-actions">
         <button className="archive-button" disabled={busy || !selectedItems.length} onClick={() => resetSelection(setSelected, new Set())}>清空选择</button>
         <button className="archive-restore" disabled={busy || !selectedItems.length || hasDeleting} onClick={() => change(selectedItems, "restore")}>批量取消归档</button>
-        <button className="archive-button archive-delete" disabled={busy || !ready || !selectedItems.length} onClick={() => { setConfirming(""); setBulkConfirm(selectedItems); }}>批量删除</button>
+        <button className="archive-button archive-delete" disabled={busy || !ready || !selectedItems.length} onClick={confirmBulk}>批量删除</button>
       </div>
       {hasDeleting && <p className="archive-note archive-bulk-note">所选会话包含删除未完成项，请取消选择这些会话后再取消归档。</p>}
     </div>}
     {progress && <p role="status" className="archive-note">正在处理 {progress.done} / {progress.total} 个会话…</p>}
     {resultMessage && <p role="status" className="archive-note">{resultMessage}</p>}
-    {bulkConfirm && <div className="archive-confirm" role="group" aria-label="确认批量永久删除会话">
-      <p>{purgeCopy(selectionProvider(bulkConfirm), "", bulkConfirm.length, true)}</p>
-      <div className="archived-session-actions"><button className="archive-button" disabled={busy} onClick={() => setBulkConfirm(null)}>取消</button>
-        <button className="archive-button archive-delete" disabled={busy || !ready} onClick={() => change(bulkConfirm, "purge")}>永久删除所选会话</button></div>
+    {confirming === "bulk" && selectedItems.length > 0 && <div className="archive-confirm" role="group" aria-label="确认批量永久删除会话">
+      <p>{purgeCopy(selectionProvider(selectedItems), "", selectedItems.length, true)}</p>
+      <div className="archived-session-actions"><button className="archive-button" disabled={busy} onClick={() => setConfirming("")}>取消</button>
+        <button className="archive-button archive-delete" disabled={busy || !ready} onClick={() => change(selectedItems, "purge")}>永久删除所选会话</button></div>
     </div>}
     {(error || readError) && <div role="alert" className="archive-error">{error || readError}
       {readError && <button className="archive-button" onClick={() => setRevision(value => value + 1)} disabled={busy}>重新读取</button>}
@@ -206,7 +212,7 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
             </div>
             <div className="archived-session-actions">
               <button className="archive-icon-button" aria-label={session.deleting ? "重试删除" : "删除会话"} title={session.deleting ? "重试删除" : "删除会话"}
-                disabled={busy || !ready} onClick={() => { setBulkConfirm(null); session.deleting ? change([session], "purge") : setConfirming(session.id); }}>
+                disabled={busy || !ready} onClick={() => session.deleting ? change([session], "purge") : setConfirming(session.id)}>
                 {session.deleting ? <RefreshCw size={16}/> : <Trash2 size={16}/>}</button>
               <button className="archive-restore" disabled={busy || session.deleting} onClick={() => change([session], "restore")}>取消归档</button>
             </div>

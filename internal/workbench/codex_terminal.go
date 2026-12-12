@@ -62,8 +62,8 @@ func (s *Server) createCodexTerminalLocked(input terminalRequest) (*terminalSess
 	var selection codexSelection
 	var err error
 	native := input.nativeCodexCommand != ""
-	if !native && !login && (input.CodexAccountID == "" || input.CodexAccountID == "auto") && s.magpieNativeAutoEligible("codex") {
-		native, err = s.magpieNewLaunch("codex", command, workspace)
+	if !native && !login {
+		native, err = s.magpieTerminalLaunch("codex", command, workspace, input.CodexAccountID)
 	}
 	if !native && err == nil {
 		selection, err = s.selectCodexAccount(input.CodexAccountID, login, workspace)
@@ -94,17 +94,15 @@ func (s *Server) createCodexTerminalLocked(input terminalRequest) (*terminalSess
 	var codexSetup func(*terminalSession, int)
 	herdrID := ""
 	if !login && s.shouldTakeoverWithHerdr() {
+		if !s.agentRuntimeInstalled() {
+			return nil, errEnsureAgentRuntimeNeeded
+		}
 		herdrID = randomToken()[:16]
 		script = s.herdrAttachScript(herdrAttach{Mode: "create", Name: herdrTerminalName(herdrID), Workspace: s.cliWorkspace(workspace),
 			Project: herdrProjectLabel(workspace), Title: "Codex", Kind: "codex", Inner: script})
 		codexSetup = func(session *terminalSession, _ int) {
 			session.herdrBacked = true
 			session.id, session.herdrName = herdrID, herdrTerminalName(herdrID)
-		}
-	}
-	if herdrID != "" {
-		if !s.agentRuntimeInstalled() {
-			return nil, errEnsureAgentRuntimeNeeded
 		}
 	}
 	cmd := s.sshCommand(s.lifetimeContext(), "-tt", s.sshTarget(), "--", script)
@@ -212,10 +210,8 @@ func (s *Server) createCodexSessionLocked(input terminalRequest) (*terminalSessi
 		s.mu.Lock()
 		command := codexTerminalCommand(s.preferences)
 		s.mu.Unlock()
-		native := false
-		if (input.CodexAccountID == "" || input.CodexAccountID == "auto") && s.magpieNativeAutoEligible("codex") {
-			native, err = s.magpieNewLaunch("codex", command, workspace)
-		}
+		var native bool
+		native, err = s.magpieTerminalLaunch("codex", command, workspace, input.CodexAccountID)
 		if native {
 			input.codexSession, input.Workspace, input.nativeCodexCommand = false, workspace, command
 			return s.createCodexTerminalLocked(input)

@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { Archive, History, LoaderCircle, MoreHorizontal, Pencil, Pin, PinOff, Terminal } from "lucide-react";
 import { useBackDismiss } from "./web-shell.mjs";
 import { runningText } from "./tasks.mjs";
+import { newestFirst } from "../session-order.mjs";
 import { earlierCount } from "../earlier-parts.mjs";
 
 export function ProviderBadge({ provider }) {
@@ -9,7 +10,7 @@ export function ProviderBadge({ provider }) {
 }
 
 export const sortSessions = (a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-  String(b.updated_at).localeCompare(String(a.updated_at));
+  newestFirst(a, b);
 
 export function SessionRow({ session, current, disabled, onSelect, onAction, detail }) {
   const [revealed, setRevealed] = useState(false);

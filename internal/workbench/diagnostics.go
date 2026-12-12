@@ -67,9 +67,9 @@ const diagnosticGuestJournal = `sudo python3 - <<'CAGE_DIAGNOSTIC_JOURNAL'
 import subprocess, sys
 result = subprocess.run(['journalctl','--namespace=cage','--no-pager','-o','short-iso','-n','150','--since','14 days ago'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)
 data = result.stdout
-if len(data) > 49152:
-    data = data[-49152:]
-    data = data.partition(b'\n')[2]
+limit = 48 << 10
+if len(data) > limit:
+    data = data[-limit-1:].partition(b'\n')[2]
 sys.stdout.buffer.write(data)
 CAGE_DIAGNOSTIC_JOURNAL`
 

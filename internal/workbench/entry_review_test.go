@@ -7,13 +7,11 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +127,7 @@ func TestEntryLockKeepsTheTerminalAndOffersToRejoin(t *testing.T) {
 	again := entryOpenShell(t, f.client(), 100, 30, "")
 	again.prompt("输入编号重新接入")
 	again.send("1\r")
-	again.send("printf 'M=%s\\n' \"$MARK\"\n")
+	again.send("printf '%s=%s\\n' M \"$MARK\"\n")
 	if got := again.expect("M="); got != "kept42" {
 		t.Fatalf("re-joined a different terminal: M=%q", got)
 	}
@@ -139,7 +137,7 @@ func TestEntryLockKeepsTheTerminalAndOffersToRejoin(t *testing.T) {
 	// The first terminal has a viewer now, so nothing is offered and a new
 	// terminal opens.
 	fresh := entryOpenShell(t, f.client(), 100, 30, "")
-	fresh.send("printf 'N=%s.\\n' \"$MARK\"\n")
+	fresh.send("printf '%s=%s.\\n' N \"$MARK\"\n")
 	if got := fresh.expect("N="); got != "." {
 		t.Fatalf("a second shell joined the first terminal: N=%q", got)
 	}
@@ -326,24 +324,11 @@ func entrySecondEnvironment(t *testing.T, a *entryFixture, wrap ...func(http.Han
 		t.Fatal(err)
 	}
 	s.profile, s.configPath = dir, filepath.Join(dir, "config.json")
-	identity, err := currentController()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.identity, s.proofKey = identity, randomToken()
-	server := httptest.NewUnstartedServer(http.NotFoundHandler())
-	port := server.Listener.Addr().(*net.TCPAddr).Port
-	s.origin = "http://localhost:" + strconv.Itoa(port)
-	server.Config.Handler = s.handler()
-	for _, w := range wrap {
-		server.Config.Handler = w(server.Config.Handler)
-	}
-	server.Start()
-	t.Cleanup(server.Close)
-	holdControllerLock(t, dir)
-	if err := writePrivate(filepath.Join(dir, "control.json"), s.controlRecord(port)); err != nil {
-		t.Fatal(err)
-	}
+	serveAgentTestController(t, s, func(server *http.Server) {
+		for _, w := range wrap {
+			server.Handler = w(server.Handler)
+		}
+	})
 	b := &entryFixture{t: t, s: s, dir: a.dir, paths: a.paths}
 	s.entry.paths = &b.paths
 	s.entry.runPath = a.s.entry.runPath

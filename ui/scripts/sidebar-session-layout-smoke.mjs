@@ -31,10 +31,10 @@ try {
       const rows = [...section.querySelectorAll('.sidebar-tab > button[role="tab"], .sidebar-session')];
       return rows.map(button => {
         const box = button.getBoundingClientRect();
-        const icon = button.querySelector("svg")?.getBoundingClientRect();
-        const title = button.querySelector("span").getBoundingClientRect();
-        return { title: button.textContent, x: box.x, iconX: icon?.x, textX: title.x, height: box.height,
-          right: box.right, titleRight: title.right, clipped: button.querySelector("span").scrollWidth > title.width };
+        const icon = button.querySelector(":scope > :is(.provider-mark, svg):first-child");
+        const title = button.querySelector("span"), text = title.getBoundingClientRect();
+        return { title: button.textContent, x: box.x, iconX: icon?.getBoundingClientRect().x, textX: text.x, height: box.height,
+          right: box.right, titleRight: text.right, clipped: title.scrollWidth > text.width };
       });
     });
     await page.screenshot({ path: `${output}/${engine}-${width}.png` });
@@ -49,10 +49,11 @@ try {
     }
     assert.ok(layout.find(row => row.title.startsWith("这是一段")).clipped, "long session title was not truncated");
     const short = project.getByRole("button", { name: "你好", exact: true });
-    const before = await short.locator("svg").first().boundingBox();
+    const icon = short.locator(".provider-mark");
+    const before = await icon.boundingBox();
     await short.hover();
     await project.getByRole("group", { name: "你好 的操作", exact: true }).getByRole("button", { name: "重命名", exact: true }).waitFor();
-    const after = await short.locator("svg").first().boundingBox();
+    const after = await icon.boundingBox();
     assert.ok(Math.abs(before.x - after.x) < 1, "hover shifted the session icon");
     await short.focus();
     if (engine !== "webkit") {

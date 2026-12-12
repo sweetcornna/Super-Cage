@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,13 +20,7 @@ import (
 )
 
 func TestCLIDiscoveryHelper(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 unavailable")
-	}
-	if output, err := exec.Command(python, "-I", "cli_discovery_test.py").CombinedOutput(); err != nil {
-		t.Fatalf("resident discovery helper: %v\n%s", err, output)
-	}
+	testPythonHelper(t, "cli_discovery_test.py")
 }
 
 func TestCLIDiscoveryCommandSize(t *testing.T) {

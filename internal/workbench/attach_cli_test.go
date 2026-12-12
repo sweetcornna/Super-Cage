@@ -129,32 +129,11 @@ func attachChildCommand(mode string) *exec.Cmd {
 func attachController(t *testing.T, wrap func(http.Handler) http.Handler) *Server {
 	t.Helper()
 	s := testServer(t)
-	identity, err := currentController()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.identity = identity
-	s.proofKey = randomToken()
-	handler := s.handler()
-	if wrap != nil {
-		handler = wrap(handler)
-	}
-	server := httptest.NewServer(handler)
-	t.Cleanup(server.Close)
-	u, _ := url.Parse(server.URL)
-	port, _ := strconv.Atoi(u.Port())
-	s.origin = "http://localhost:" + u.Port()
-	lock, err := openControllerLock(s.profile, os.O_CREATE|os.O_RDWR)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = lockController(lock); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { unlockController(lock); lock.Close() })
-	if err := writePrivate(filepath.Join(s.profile, "control.json"), s.controlRecord(port)); err != nil {
-		t.Fatal(err)
-	}
+	serveAgentTestController(t, s, func(server *http.Server) {
+		if wrap != nil {
+			server.Handler = wrap(server.Handler)
+		}
+	})
 	t.Cleanup(s.terminals.close)
 	return s
 }

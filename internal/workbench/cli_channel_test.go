@@ -29,15 +29,20 @@ import (
 	"github.com/sylvinus/agent-vm/internal/remotelink"
 )
 
-func TestCLIChannelProtocol(t *testing.T) {
+func testPythonHelper(t *testing.T, script string) {
+	t.Helper()
+	t.Parallel()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 unavailable")
 	}
-	cmd := exec.Command(python, "-I", "cli_channel_test.py")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("channel protocol: %v\n%s", err, output)
+	if output, err := exec.Command(python, "-I", script).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, output)
 	}
+}
+
+func TestCLIChannelProtocol(t *testing.T) {
+	testPythonHelper(t, "cli_channel_test.py")
 }
 
 func TestCLIChannelCommandFitsWindows(t *testing.T) {

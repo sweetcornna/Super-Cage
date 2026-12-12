@@ -3,6 +3,7 @@
 node_modules
 dist
 /_output
+/.gpu-turbo.json
 # Local scratch checkouts. third_party/ holds compiled dependency source.
 /lima/
 /lima-pr/

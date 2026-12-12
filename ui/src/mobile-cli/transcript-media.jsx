@@ -1,3 +1,4 @@
+import { base64ToBytes } from "../base64.mjs";
 import React, { useEffect, useState } from "react";
 import { Film, Image as Picture } from "lucide-react";
 import { request, sessionPath } from "./transport.mjs";
@@ -64,9 +65,7 @@ export function ProjectMedia({ reference, label, sessionID }) {
           version = part.version;
           size = part.size;
           mime = part.mime;
-          const bytes = Uint8Array.from(atob(part.data), (c) =>
-            c.charCodeAt(0),
-          );
+          const bytes = base64ToBytes(part.data);
           if (!bytes.length || offset + bytes.length > size)
             throw Error("文件传输不完整。");
           chunks.push(bytes);

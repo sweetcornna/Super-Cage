@@ -138,6 +138,7 @@ func realWindowClientOnly(t *testing.T, relayOrigin string) *Server {
 }
 
 func TestRealWindowJoinsAndOpensAnotherComputer(t *testing.T) {
+	t.Parallel()
 	relayOrigin, _ := deviceTestRelay(t)
 	for name, process := range map[string]func(*testing.T, string) *Server{"desktop gateway": realWindowGateway, "client-only": realWindowClientOnly} {
 		t.Run(name, func(t *testing.T) {

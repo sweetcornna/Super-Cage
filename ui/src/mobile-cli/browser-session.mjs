@@ -1,3 +1,4 @@
+import { base64ToBytes } from "../base64.mjs";
 import { browserRequest, desktopRequest, browserFrameRequest, desktopFrameRequest } from "./transport.mjs";
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -28,8 +29,7 @@ const holdMs = 12000;
 // The frame metadata of a binary reply is unpadded base64url JSON.
 export function frameMeta(header) {
   if (typeof header !== "string" || !/^[A-Za-z0-9_-]+$/.test(header)) throw new Error("主机返回的画面无效。");
-  const binary = atob(header.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((header.length + 3) % 4));
-  const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+  const bytes = base64ToBytes(header.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((header.length + 3) % 4));
   let meta;
   try { meta = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(bytes)); }
   catch { throw new Error("主机返回的画面无效。"); }
@@ -38,10 +38,7 @@ export function frameMeta(header) {
 }
 
 function jpegBlob(base64) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], {type: "image/jpeg"});
+  return new Blob([base64ToBytes(base64)], {type: "image/jpeg"});
 }
 
 // Only frame reads repeat. One input or resize is followed by a fresh frame

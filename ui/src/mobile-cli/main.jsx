@@ -11,11 +11,10 @@ import { environmentSummary } from "./environment-state.mjs";
 import { TerminalsView } from "./terminals";
 import { FilesView } from "./files";
 import { Doodle, Logo } from "./doodles";
-import { ProviderBadge } from "./session-row";
+import { ProviderBadge, SessionActionDialog } from "./session-row";
 import { deviceCommand, haptic } from "./device-navigation.mjs";
 import { accessDenied, request, sessionPath } from "./transport.mjs";
 import { recoverPendingMessage, retryableSessionError, sessionFailureMessage, sessionRetryDelay, sessionRetryLimit } from "./session-recovery.mjs";
-import { SessionActionDialog, sortSessions } from "./session-row";
 import { ArchivedSessions } from "../cli-sessions";
 import { SessionAccount } from "../session-account";
 import "./mobile.css";
@@ -41,12 +40,6 @@ const labels = {
 const active = (status) => status === "running" || status === "stopping" || status === "queued";
 const nativePhone = navigator.userAgent.includes("CageMobile/1");
 const phoneWorkspace = nativePhone || location.pathname === "/" || deviceMode;
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-function displayTime(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.valueOf()) ? "" : dateFormat.format(date);
-}
 function route() {
   const value = history.state?.cageCLI || (new URLSearchParams(location.search).get("page") === "archived" ? {tool:"archived"} : null);
   const id = value?.displayID || value?.browser;
@@ -54,10 +47,7 @@ function route() {
   const tool = ["settings", "archived", "terminal", "files", "environment"].includes(value?.tool) ? value.tool : displayID && ["browser", "claude", "desktop"].includes(value.tool) ? value.tool : displayID ? "browser" : "code";
   const terminal = typeof value?.terminal === "string" && /^[0-9a-f]{16}$/.test(value.terminal) ? value.terminal : "";
   return {tool, displayID, project: typeof value?.project === "string" ? value.project : "", session: typeof value?.session === "string" ? value.session : "",
-    terminal, path: typeof value?.path === "string" ? value.path : ""};
-}
-function saveRoute(next, push) {
-  writeRoute(next, push);
+    terminal, folder: value?.folder, path: typeof value?.path === "string" ? value.path : ""};
 }
 
 function Status({ value, awaitingApproval, children }) {
@@ -130,7 +120,7 @@ function App() {
     setSessionAction(null);
     if (route().displayID) {
       const next = {...route(), tool: "code", displayID: ""};
-      saveRoute(next, false);
+      writeRoute(next, false);
       setCurrent(next);
     }
     setGate(error.message); setCatalog(null); setError("");
@@ -168,7 +158,8 @@ function App() {
     let projects = null, projectsAt = 0;
     const load = async () => {
       const expectedCatalog = catalogGeneration.current;
-      const { after, wait } = pollQuery(poll);
+      // A failed list read marks rows inactive. Fetch their actual state on recovery.
+      const { after, wait } = pollQuery(poll.failures ? initialPoll() : poll);
       const started = Date.now();
       // A list that never answers is dropped and asked again (with backoff).
       const deadline = requestDeadline(controller.signal, requestDeadlineMs(wait));
@@ -214,10 +205,14 @@ function App() {
   const envActive = drawer || current.tool === "environment" || (current.tool === "code" && !current.session);
   const env = useEnvironment({ active: phoneWorkspace && envActive && !gate, visible, onDenied: restricted });
   const envTone = env.status ? environmentSummary(env.status).tone : "";
-  const open = (project, session = "", push = false) => {
-    const next = {tool: "code", displayID: "", project, session};
+  const navigate = (next, push) => {
     pageGeneration.current++;
-    saveRoute(next, push); setCurrent(next); setError("");
+    writeRoute(next, push);
+    setCurrent(next);
+  };
+  const open = (project, session = "", push = false) => {
+    navigate({tool: "code", displayID: "", project, session}, push);
+    setError("");
   };
   const updateSession = useCallback((snapshot) => {
     setCatalog((old) => {
@@ -231,13 +226,11 @@ function App() {
   }, []);
   const projects = catalog?.projects || [];
   const project = projects.find((p) => p.path === current.project || p.folders?.includes(current.project)) || projects[0];
-  const sessions = catalog?.sessions.filter((s) => (project?.folders || [project?.path]).includes(s.workspace))
-    .sort(sortSessions) || [];
   const missingSession = useCallback(() => {
     const selected = route();
     drafts.current.delete(selected.session);
     const next = {...selected, session:""};
-    saveRoute(next, false); setCurrent(next); setDrawer(phoneWorkspace); refreshAll();
+    writeRoute(next, false); setCurrent(next); setDrawer(phoneWorkspace); refreshAll();
   }, [refreshAll]);
   const mutateSession = async (kind, target, body) => {
     if (mutationBusy.current) return;
@@ -290,22 +283,20 @@ function App() {
       if (accessDenied(error)) restricted(error); else setError(error.message);
     } finally { createBusy.current = false; setCreating(false); }
   };
+  const page = pageGeneration.current;
   const session = current.session;
   const selectTool = (tool, push = true, url = "") => {
     if (tool !== current.tool || !push) {
       const id = crypto.randomUUID();
       openBrowserRequest.current = {id, url};
-      const next = {...current, tool, displayID:id};
-      pageGeneration.current++;
-      saveRoute(next, push); setCurrent(next);
+      navigate({...current, tool, displayID:id}, push);
     }
     setDrawer(false);
   };
   const goTool = (tool, fields = {}, push = true) => {
     browserControls.current?.close();
-    const next = {tool, displayID:"", project:current.project, session:"", terminal:"", path:"", ...fields};
-    pageGeneration.current++;
-    saveRoute(next, push); setCurrent(next); setDrawer(false);
+    navigate({tool, displayID:"", project:current.project, session:"", terminal:"", path:"", ...fields}, push);
+    setDrawer(false);
   };
   const chooseTool = (tool) => ["terminal", "files", "environment"].includes(tool) ? goTool(tool) : selectTool(tool);
   const goHome = () => { open(current.project || project?.path || ""); setDrawer(false); };
@@ -318,21 +309,15 @@ function App() {
     if (current.displayID) leaveDisplay();
     return deviceCommand("home");
   };
-  const codeNavigation = <CodeNavigation catalog={catalog} project={project} sessions={sessions} current={session}
-    creating={creating || actionBusy} onAction={chooseSessionAction} onProject={path => open(path)} onNew={() => start(project)} formatTime={displayTime}
-    onSession={id => {open(sessions.find(session => session.id === id)?.workspace || project.path, id, true); setDrawer(false);}} />;
-  const settingsPage = tool => {
-    browserControls.current?.close();
-    const next = {tool, displayID:"", project:current.project, session:""};
-    pageGeneration.current++;
-    saveRoute(next, true); setCurrent(next); setDrawer(false);
-  };
+  const codeNavigation = <CodeNavigation catalog={catalog} project={project} current={session}
+    creating={creating || actionBusy} onAction={chooseSessionAction} onProject={path => open(path)} onNew={() => start(project)}
+    onSession={(path, id) => {open(path, id, true); setDrawer(false);}} />;
   const leaveSettings = () => {
-    if (current.tool === "archived") settingsPage("settings");
+    if (current.tool === "archived") goTool("settings");
     else { open(current.project); setDrawer(true); }
   };
   useEffect(() => {
-    const openArchives = () => settingsPage("archived");
+    const openArchives = () => goTool("archived");
     window.addEventListener("cage-open-archives", openArchives);
     return () => window.removeEventListener("cage-open-archives", openArchives);
   }, [current.project]);
@@ -370,7 +355,7 @@ function App() {
           <button className="action" onClick={leaveSettings}><ArrowLeft size={17} />{current.tool === "archived" ? "返回设置" : "返回会话"}</button>
           {current.tool === "archived" ? <ArchivedSessions request={request} ready={catalog.ready}
             onRestored={id => {archivedSessions.current.delete(id); refreshAll();}} />
-            : <><h1>设置</h1><button className="action secondary" onClick={() => settingsPage("archived")}><Archive size={18} />已归档会话</button></>}
+            : <><h1>设置</h1><button className="action secondary" onClick={() => goTool("archived")}><Archive size={18} />已归档会话</button></>}
         </section>
       : current.displayID
         ? <RemoteDisplay controls={browserControls} key={current.displayID} id={current.displayID} tool={current.tool} addressSlot={addressSlot}
@@ -380,11 +365,12 @@ function App() {
         ? <EnvironmentView env={env} onDenied={restricted} />
       : current.tool === "terminal"
         ? <TerminalsView catalog={catalog} project={project} onProject={path => goTool("terminal", {project:path}, false)} terminalID={current.terminal}
-          visible={visible} onDenied={restricted} onOpen={id => goTool("terminal", {project:current.project, terminal:id})}
-          onBack={() => history.state?.cageCLI?.terminal ? history.back() : goTool("terminal", {project:current.project}, false)} />
+          visible={visible} onDenied={restricted} onOpen={id => { if (page === pageGeneration.current) goTool("terminal", {terminal:id}); }}
+          onBack={() => history.state?.cageCLI?.terminal ? history.back() : goTool("terminal", {}, false)} />
       : current.tool === "files"
-        ? <FilesView catalog={catalog} project={project} visible={visible} onDenied={restricted} path={current.path}
-          onProject={path => goTool("files", {project:path}, false)} onPath={path => goTool("files", {project:current.project, path}, true)} />
+        ? <FilesView catalog={catalog} project={project} folder={current.folder} visible={visible} onDenied={restricted} path={current.path}
+          onProject={project => goTool("files", {project}, false)}
+          onBrowse={(folder, path, push) => goTool("files", {project:project.path, folder, path}, push)} />
       : session
         ? <Chat key={session} id={session} drafts={drafts.current} ready={catalog.ready} visible={visible} refresh={refresh} titleSlot={titleSlot} catalog={catalog}
           onOpenWeb={url => openWeb(url, next => selectTool("browser", true, next))} onDenied={restricted} onMissing={missingSession} onSnapshot={updateSession} onBack={phoneWorkspace ? undefined : () => open(current.project)} />
@@ -392,11 +378,11 @@ function App() {
         ? <Home catalog={catalog} project={project} onProject={path => open(path)} provider={provider} onProvider={setProvider}
           creating={creating} onStart={({project:target, provider:kind, text}) => start(target, {provider:kind, text})}
           onSession={(path, id) => open(path, id, true)} onTool={chooseTool} environment={env.status}
-          onEnvironment={() => goTool("environment")} serverVM={serverVM} formatTime={displayTime} />
+          onEnvironment={() => goTool("environment")} serverVM={serverVM} />
         : <section className="page-scroll">{error && <Notice onRetry={refreshAll}>{error}</Notice>}{codeNavigation}</section>}
     {phoneWorkspace && <WorkspaceDrawer open={drawer || docked} docked={docked} active={current.tool === "code" && !session ? "home" : current.tool} name={serverVM ? device?.name || catalog?.host : catalog?.host || device?.name}
       tools={serverVM ? [] : workspaceTools} coreTools={workspaceCoreTools} envTone={envTone} onHome={goHome}
-      onClose={() => setDrawer(false)} onTool={chooseTool} onSettings={() => settingsPage("settings")} nativePhone={nativePhone} onExit={exitWorkspace}>
+      onClose={() => setDrawer(false)} onTool={chooseTool} onSettings={() => goTool("settings")} nativePhone={nativePhone} onExit={exitWorkspace}>
       {error && <Notice onRetry={refreshAll}>{error}</Notice>}
       {gate ? <Notice onRetry={refreshAll}>{gate}</Notice> : <ProjectTree catalog={catalog} projectPath={current.project}
         sessionID={current.tool === "code" ? session : ""} creating={creating || actionBusy} onNew={start} onAction={chooseSessionAction}

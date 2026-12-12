@@ -3,23 +3,20 @@ import { ChevronRight, FolderOpen, Globe2, Monitor, Sparkles, SquareTerminal, Fo
 import { Doodle } from "./doodles";
 import { Composer, useAttachments } from "./composer";
 import { InlineSelect } from "./inline-select";
+import { greeting, shortDateTime } from "../local-time.mjs";
+import { newestFirst } from "../session-order.mjs";
 import { ProviderBadge } from "./session-row";
 import { environmentSummary } from "./environment-state.mjs";
 import { runningText } from "./tasks.mjs";
 
-export function greeting(date = new Date()) {
-  const h = date.getHours();
-  return h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 13 ? "中午好" : h < 18 ? "下午好" : "晚上好";
-}
-
 export const projectFolder = (project) => project?.folders?.[0] || project?.path || "";
 
-export function Home({ catalog, project, onProject, provider, onProvider, creating, onStart, onSession, onTool, environment, onEnvironment, serverVM, formatTime }) {
+export function Home({ catalog, project, onProject, provider, onProvider, creating, onStart, onSession, onTool, environment, onEnvironment, serverVM }) {
   const [draft, setDraft] = useState("");
   const attachments = useAttachments(projectFolder(project));
   const projects = catalog?.projects || [];
   const recent = useMemo(() => [...(catalog?.sessions || [])]
-    .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))).slice(0, 5), [catalog?.sessions]);
+    .sort(newestFirst).slice(0, 5), [catalog?.sessions]);
   const names = useMemo(() => new Map(projects.flatMap((p) => (p.folders || [p.path]).map((f) => [f, p.name]))), [projects]);
   const codex = !!catalog?.codex;
   const env = environmentSummary(environment);
@@ -30,7 +27,6 @@ export function Home({ catalog, project, onProject, provider, onProvider, creati
   const submit = () => {
     if (!canSend) return;
     onStart({ project, provider: codex ? provider : "claude", text: (text || "请查看附件。") + attachments.suffix() });
-    setDraft(""); attachments.clear();
   };
   return <section className="home page-scroll" aria-label="开始">
     <div className="home-hero">
@@ -69,7 +65,7 @@ export function Home({ catalog, project, onProject, provider, onProvider, creati
       <h2>最近</h2>
       <ul>{recent.map((s) => <li key={s.id}><button type="button" aria-label={(s.title || "新会话") + (s.running_tasks > 0 ? "，" + runningText(s.running_tasks) : "")} onClick={() => onSession(s.workspace, s.id)}>
         <span className="recent-title">{s.title || "新会话"}</span>
-        <small><ProviderBadge provider={s.provider} />{names.get(s.workspace) || ""}{s.updated_at ? " · " + formatTime(s.updated_at) : ""}</small>
+        <small><ProviderBadge provider={s.provider} />{names.get(s.workspace) || ""}{s.updated_at ? " · " + shortDateTime(s.updated_at) : ""}</small>
         {s.running_tasks > 0 && <small className="task-marker">{runningText(s.running_tasks)}</small>}
         {s.active && <i className="live-dot" aria-label="正在运行" />}
       </button></li>)}</ul>

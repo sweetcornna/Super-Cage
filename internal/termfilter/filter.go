@@ -14,6 +14,7 @@
 package termfilter
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 	"strings"
@@ -201,7 +202,7 @@ func (f *Filter) count(kind string) {
 // is spoiled, as when it breaks its alphabet. It appends the bytes to write
 // to dst and forgets everything held.
 func (f *Filter) Abort(dst []byte) []byte {
-	if f.st == stStringPass || f.st == stStrEsc && f.strState == stStringPass {
+	if f.Streaming() {
 		dst = append(dst, '!', 0x07)
 		f.count("OSC 52 unfinished")
 	}
@@ -632,13 +633,7 @@ func (f *Filter) endString(dst []byte, from state, term []byte) []byte {
 func (f *Filter) refusedName() string {
 	body := f.body()
 	if f.kind == kindOSC {
-		number := body
-		for i, c := range body {
-			if c == ';' {
-				number = body[:i]
-				break
-			}
-		}
+		number, _, _ := bytes.Cut(body, []byte(";"))
 		if len(number) <= 5 {
 			return "OSC " + string(number) + " refused"
 		}
@@ -664,13 +659,7 @@ func (f *Filter) body() []byte { return f.hold[2:f.n] }
 
 func (f *Filter) classifyOSC(dst []byte) []byte {
 	body := f.body()
-	semi := -1
-	for i, c := range body {
-		if c == ';' {
-			semi = i
-			break
-		}
-	}
+	semi := bytes.IndexByte(body, ';')
 	if semi < 0 {
 		if len(body) > 0 && (body[len(body)-1] < '0' || body[len(body)-1] > '9' || len(body) > 5) {
 			f.count("OSC " + string(body))
@@ -788,13 +777,7 @@ func (f *Filter) decideOSC() bool {
 	if !utf8.Valid(body) || hasC1(body) {
 		return false
 	}
-	semi := -1
-	for i, c := range body {
-		if c == ';' {
-			semi = i
-			break
-		}
-	}
+	semi := bytes.IndexByte(body, ';')
 	if semi < 0 {
 		// Colour resets take no parameter.
 		switch string(body) {
@@ -809,10 +792,11 @@ func (f *Filter) decideOSC() bool {
 	case "0", "1", "2":
 		return len(text) <= NoticeLimit
 	case "8":
-		if !allowLink(text) {
+		// Empty closes the link. Only web URLs may open on the host.
+		_, uri, found := bytes.Cut(text, []byte(";"))
+		if !found || len(uri) > 0 && !hasPrefixFold(uri, "http://") && !hasPrefixFold(uri, "https://") {
 			return false
 		}
-		_, uri, _ := cut(text, ';')
 		f.left.link = len(uri) > 0
 		return true
 	case "9":
@@ -830,30 +814,39 @@ func (f *Filter) decideOSC() bool {
 	case "4", "10", "11", "12":
 		// Cage's web terminal answers every one of these queries, even
 		// those dropped below: the server counts them all.
+		queries := bytes.Count(text, []byte("?"))
 		if f.opts.OnQuery != nil {
-			for _, c := range text {
-				if c == '?' {
-					f.opts.OnQuery(ReplyColor)
-				}
+			for range queries {
+				f.opts.OnQuery(ReplyColor)
 			}
 		}
 		// OSC 10, 11 and 12 take one colour: further fields run on to 11,
 		// 12, 17, 19 and on, whose answers no viewer recognises and whose
 		// colours the exit reset does not restore.
-		if string(body[:semi]) != "4" && contains(text, ';') {
+		if string(body[:semi]) != "4" && bytes.IndexByte(text, ';') >= 0 {
 			return false
 		}
-		query := contains(text, '?')
-		if query && (f.replay || string(body[:semi]) == "4" && !shortIndexes(text) || !f.spendQueries(count(text, '?'))) {
-			return false
+		sets := queries == 0
+		if queries > 0 {
+			if f.replay {
+				return false
+			}
+			if string(body[:semi]) == "4" {
+				var valid bool
+				sets, valid = paletteQueries(text)
+				if !valid {
+					return false
+				}
+			}
+			if !f.spendQueries(queries) {
+				return false
+			}
 		}
-		if !query || string(body[:semi]) == "4" && setsColour(text) {
-			f.left.palette = true
-		}
+		f.left.palette = f.left.palette || sets
 		return true
 	case "104":
 		// Reset palette entries: numbers only (kitty answers OSC 104;?).
-		for _, field := range splitParams(text) {
+		for field := range bytes.SplitSeq(text, []byte(";")) {
 			if !number(field) || len(field) > 3 {
 				return false
 			}
@@ -875,34 +868,27 @@ func (f *Filter) decideOSC() bool {
 	return false
 }
 
-// shortIndexes reports whether every colour an OSC 4 body asks for has an
-// index of one to three digits: the answer echoes it, and only so is it read
-// as an answer (NextInput), not as keys.
-func shortIndexes(text []byte) bool {
-	fields := splitParams(text)
-	for i := 1; i < len(fields); i += 2 {
-		if string(fields[i]) == "?" && (!number(fields[i-1]) || len(fields[i-1]) > 3) {
-			return false
+// OSC 4 pairs an index with a colour or "?". Only one to three digits
+// may be echoed in a reply that NextInput recognises.
+func paletteQueries(text []byte) (sets, valid bool) {
+	for {
+		index, rest, ok := bytes.Cut(text, []byte(";"))
+		if !ok {
+			return sets, true
 		}
-	}
-	return true
-}
-
-// setsColour reports whether an OSC 4 body (index;spec pairs) sets any
-// colour rather than only asking.
-func setsColour(text []byte) bool {
-	fields := splitParams(text)
-	for i := 1; i < len(fields); i += 2 {
-		if string(fields[i]) != "?" {
-			return true
+		spec, tail, _ := bytes.Cut(rest, []byte(";"))
+		if string(spec) != "?" {
+			sets = true
+		} else if len(index) > 3 || !number(index) {
+			return false, false
 		}
+		text = tail
 	}
-	return false
 }
 
 // progressState returns the state of an OSC 9;4 progress report.
 func progressState(text []byte) (byte, bool) {
-	first, rest, more := cut(text, ';')
+	first, rest, more := bytes.Cut(text, []byte(";"))
 	if string(first) != "4" || !more || len(rest) == 0 {
 		return 0, false
 	}
@@ -919,14 +905,14 @@ func allowOSC9(text []byte) bool {
 	if len(text) > NoticeLimit {
 		return false
 	}
-	first, rest, more := cut(text, ';')
+	first, rest, more := bytes.Cut(text, []byte(";"))
 	if !number(first) {
 		return true // notification text
 	}
 	if string(first) != "4" || !more {
 		return false
 	}
-	state, percent, hasPercent := cut(rest, ';')
+	state, percent, hasPercent := bytes.Cut(rest, []byte(";"))
 	if !number(state) || len(state) != 1 || state[0] > '4' {
 		return false
 	}
@@ -941,7 +927,7 @@ func allowOSC9(text []byte) bool {
 // exit status. Their key=value extras ask for more (click_events moves the
 // cursor on click, cmdline_url carries a URL) and are dropped.
 func allowMark(text []byte) bool {
-	mark, status, hasStatus := cut(text, ';')
+	mark, status, hasStatus := bytes.Cut(text, []byte(";"))
 	switch string(mark) {
 	case "A", "B", "C":
 		return !hasStatus
@@ -949,16 +935,6 @@ func allowMark(text []byte) bool {
 		return !hasStatus || number(status) && len(status) <= 5
 	}
 	return false
-}
-
-// cut splits text at the first sep.
-func cut(text []byte, sep byte) (before, after []byte, found bool) {
-	for i, c := range text {
-		if c == sep {
-			return text[:i], text[i+1:], true
-		}
-	}
-	return text, nil, false
 }
 
 // number reports whether text is one or more decimal digits.
@@ -980,26 +956,6 @@ func atoi(text []byte) int {
 		n = n*10 + int(c-'0')
 	}
 	return n
-}
-
-// allowLink keeps OSC 8 hyperlinks to http and https only; the empty target
-// ends a link. Other schemes (file:, ssh:, x-man-page: …) open local things.
-func allowLink(text []byte) bool {
-	semi := -1
-	for i, c := range text {
-		if c == ';' {
-			semi = i
-			break
-		}
-	}
-	if semi < 0 {
-		return false
-	}
-	uri := text[semi+1:]
-	if len(uri) == 0 {
-		return true
-	}
-	return hasPrefixFold(uri, "http://") || hasPrefixFold(uri, "https://")
 }
 
 // rewriteKittyNotification keeps a kitty notification (OSC 99) with plain
@@ -1064,15 +1020,6 @@ func letter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 func hasC1(text []byte) bool {
 	for i := 0; i+1 < len(text); i++ {
 		if text[i] == 0xc2 && text[i+1] >= 0x80 && text[i+1] <= 0x9f {
-			return true
-		}
-	}
-	return false
-}
-
-func contains(text []byte, c byte) bool {
-	for _, b := range text {
-		if b == c {
 			return true
 		}
 	}

@@ -33,7 +33,7 @@ func TestEntryExecRunsInTheGuestWithItsLocale(t *testing.T) {
 	}
 	// CAGE_LANGUAGE comes only from the guest's environment file (the
 	// private sshd's SetEnv models PAM's TZ and LANG, not it).
-	if strings.TrimSpace(out) != "Asia/Tokyo|ja_JP.UTF-8|ja_JP.UTF-8||||1|ja" {
+	if strings.TrimSpace(out) != "Asia/Tokyo|ja_JP.UTF-8|C||||1|ja" {
 		t.Fatalf("environment = %q", out)
 	}
 	for _, line := range f.guest.commands() {
@@ -188,10 +188,10 @@ func TestEntryTerminalIsACageTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	entryAwait(t, 10*time.Second, "the menu terminal's answer", func() bool {
-		return bytes.Contains(menu.outputAfter(0, terminalHistoryLimit).Data, []byte("M=Asia/Tokyo|ja_JP.UTF-8|ja_JP.UTF-8"))
+		return bytes.Contains(menu.outputAfter(0, terminalHistoryLimit).Data, []byte("M=Asia/Tokyo|ja_JP.UTF-8|C"))
 	})
 	shell.send("printf 'L=%s\\n' \"$LC_ALL\"\n")
-	if got := shell.expect("L="); got != "ja_JP.UTF-8" {
+	if got := shell.expect("L="); got != "C" {
 		t.Fatalf("LC_ALL = %q", got)
 	}
 	shell.send("exit 7\n")

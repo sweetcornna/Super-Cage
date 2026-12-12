@@ -1,3 +1,4 @@
+import { base64ToBytes } from "../base64.mjs";
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Minus, Plus, X } from "lucide-react";
 import { Terminal } from "../../.generated/xterm.mjs";
@@ -5,7 +6,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
-import { base64ToBytes, terminals } from "./services.mjs";
+import { terminals } from "./services.mjs";
 import { accessDenied } from "./transport.mjs";
 import { deviceCommand, haptic } from "./device-navigation.mjs";
 import { openExternal } from "./web-shell.mjs";

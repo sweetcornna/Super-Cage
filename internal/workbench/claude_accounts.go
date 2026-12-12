@@ -131,10 +131,9 @@ type claudeAccountManager struct {
 	probe          func(context.Context, string) (claudeGuestSnapshot, error)
 	recoverLogin   func(context.Context, string, string, string) (claudeGuestSnapshot, error)
 	mu             sync.Mutex
-	lastPick       string
-	recent         map[string]claudeProjectPick
-	refreshing     map[string]*claudeRefresh
-	attempted      map[string]time.Time
+	projectSelections
+	refreshing map[string]*claudeRefresh
+	attempted  map[string]time.Time
 	// launchPublished is the candidate list the guest holds (claude_launch.go).
 	launchPublished string
 	launchMu        sync.Mutex
@@ -357,53 +356,49 @@ func claudeIdentityHash(email, organization string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// A fully used window still blocks new sessions until its actual reset, even
-// if the snapshot is stale. An expired or unreported window stays unknown.
-func (a claudeAccount) headroom(now time.Time) (float64, bool) {
+type claudeQuotaState struct {
+	room         float64
+	window       string
+	reset, until int64 // only reset is a time the provider actually reported
+}
+
+// A full window blocks until reset even when stale. Without a reset the
+// reading is binding only while fresh. Equal resets name the five-hour window.
+func (a claudeAccount) quotaState(now time.Time) claudeQuotaState {
+	q := claudeQuotaState{room: -1}
 	if a.Quota == nil {
-		return -1, true
+		return q
 	}
-	least := -1.0
-	for _, w := range []*claudeWindow{a.Quota.FiveHour, a.Quota.SevenDay} {
-		if !validClaudeWindow(w) || w.ResetsAt > 0 && w.ResetsAt <= now.Unix() {
+	unix := now.Unix()
+	for i, w := range []*claudeWindow{a.Quota.FiveHour, a.Quota.SevenDay} {
+		if !validClaudeWindow(w) || w.ResetsAt > 0 && w.ResetsAt <= unix {
 			continue
 		}
-		obs := schedulingObservationTime(w.ObservedAt, a.Quota.ObservedAt, now.Unix())
+		obs := schedulingObservationTime(w.ObservedAt, a.Quota.ObservedAt, unix)
 		if obs == 0 {
 			continue
 		}
-		fresh := now.Unix()-obs <= int64(claudeQuotaFresh/time.Second)
-		if w.UsedPercentage >= 100 && (w.ResetsAt > now.Unix() || fresh) {
-			return 0, false
-		}
-		if fresh {
-			remaining := 100 - w.UsedPercentage
-			if least < 0 || remaining < least {
-				least = remaining
+		freshUntil := obs + int64(claudeQuotaFresh/time.Second) + 1
+		if w.UsedPercentage >= 100 && (w.ResetsAt > unix || unix < freshUntil) {
+			q.room = 0
+			if q.window == "" || w.ResetsAt > q.reset {
+				q.window, q.reset = [...]string{"five_hour", "seven_day"}[i], w.ResetsAt
 			}
+			if q.reset != 0 {
+				q.until = q.reset
+			} else {
+				q.until = max(q.until, freshUntil)
+			}
+		} else if remaining := 100 - w.UsedPercentage; unix < freshUntil && (q.room < 0 || remaining < q.room) {
+			q.room = remaining
 		}
 	}
-	return least, true
+	return q
 }
 
-// exhaustedWindow names the window that a confirmed exhaustion comes from:
-// a window read at 100% whose reset is still ahead. When both are, the one
-// that resets last binds. A model-specific limit has no window here.
-func (a claudeAccount) exhaustedWindow(now time.Time) (string, int64) {
-	if _, available := a.headroom(now); available || a.Quota == nil {
-		return "", 0
-	}
-	window, reset := "", int64(0)
-	for name, w := range map[string]*claudeWindow{"five_hour": a.Quota.FiveHour, "seven_day": a.Quota.SevenDay} {
-		if validClaudeWindow(w) && w.UsedPercentage >= 100 && (window == "" || w.ResetsAt > reset) {
-			obs := schedulingObservationTime(w.ObservedAt, a.Quota.ObservedAt, now.Unix())
-			if obs == 0 || w.ResetsAt > 0 && w.ResetsAt <= now.Unix() || w.ResetsAt == 0 && now.Unix()-obs > int64(claudeQuotaFresh/time.Second) {
-				continue
-			}
-			window, reset = name, w.ResetsAt
-		}
-	}
-	return window, reset
+func (a claudeAccount) headroom(now time.Time) (float64, bool) {
+	q := a.quotaState(now)
+	return q.room, q.window == ""
 }
 
 // A selection carries the identity verified for this launch. The caller
@@ -787,6 +782,17 @@ func (s *Server) noteClaudeSelection(id, workspace string) {
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.note(id, workspace)
+}
+
+type projectSelections struct {
+	lastPick string
+	recent   map[string]claudeProjectPick
+}
+
+// The caller holds the account manager lock. Readers check expiry, so
+// only a new workspace over capacity needs an eviction scan.
+func (m *projectSelections) note(id, workspace string) {
 	m.lastPick = id
 	if workspace == "" {
 		return
@@ -794,17 +800,15 @@ func (s *Server) noteClaudeSelection(id, workspace string) {
 	if m.recent == nil {
 		m.recent = make(map[string]claudeProjectPick)
 	}
-	now := time.Now()
-	var oldest string
+	m.recent[workspace] = claudeProjectPick{id: id, at: time.Now()}
+	if len(m.recent) <= 64 {
+		return
+	}
+	oldest := workspace
 	for path, pick := range m.recent {
-		if now.Sub(pick.at) >= claudeProjectAffinity {
-			delete(m.recent, path)
-		} else if oldest == "" || pick.at.Before(m.recent[oldest].at) {
+		if pick.at.Before(m.recent[oldest].at) {
 			oldest = path
 		}
 	}
-	m.recent[workspace] = claudeProjectPick{id: id, at: now}
-	if len(m.recent) > 64 {
-		delete(m.recent, oldest)
-	}
+	delete(m.recent, oldest)
 }

@@ -428,17 +428,12 @@ export function WorkspaceSidebar({
           const folders = group?.folders || [path];
           const project = projectName(path, projectGroups);
           const rows = mixedSessionRows(tabs.filter(tab => tab.kind === "terminal" && folders.includes(tab.workspace)),
-            sessions.filter(session => folders.includes(session.workspace)), saved, saved.sessionOrder?.[path], sessionBaseline.current)
-            // A Codex session's account, on its history row or its open tab: "Codex · 工作".
-            .map(row => {
-              const session = row.historySession || (row.cli_session_provider === "codex" && sessions.find(item => item.id === row.cli_session_id));
-              return session?.codexAccountLabel ? { ...row, claudeLabel: "Codex · " + session.codexAccountLabel } : row;
-            });
-          const rowMetadata = { ...saved };
-          for (const row of rows) rowMetadata[row.id] = { ...saved[row.id], pinned: row.sessionPinned };
+            sessions.filter(session => folders.includes(session.workspace)), saved, saved.sessionOrder?.[path], sessionBaseline.current);
           const expanded = !collapsed[path];
           const showAllSessions = Boolean(allSessionsShown[path]);
           const visibleRows = showAllSessions ? rows : rows.slice(0, SESSION_PREVIEW_LIMIT);
+          const rowMetadata = {};
+          for (const row of visibleRows) rowMetadata[row.id] = { ...saved[row.id], pinned: row.sessionPinned };
           return (
             <section
               className="sidebar-project"
@@ -524,10 +519,10 @@ export function WorkspaceSidebar({
                         else onPin(id);
                       }}
                       onReorder={(from, to) => {
-                        const targetIndex = rows.findIndex(row => row.id === to);
-                        const order = rows.map(row => row.id).filter(id => id !== from);
-                        order.splice(targetIndex, 0, from);
-                        onSessionReorder(path, order.map(id => sessionKey(rows.find(row => row.id === id))));
+                        const order = rows.map(sessionKey);
+                        const [moved] = order.splice(rows.findIndex(row => row.id === from), 1);
+                        order.splice(rows.findIndex(row => row.id === to), 0, moved);
+                        onSessionReorder(path, order);
                       }}
                       splitDrag={splitDrag}
                     />

@@ -84,35 +84,30 @@ func parseBootMeminfo(path string) (BootMachine, bool) {
 	if err != nil {
 		return m, false
 	}
+	targets := map[string]*uint64{
+		"MemTotal": &m.Total, "MemAvailable": &m.Available, "SwapTotal": &m.SwapTotal,
+		"CommitLimit": &m.CommitLimit, "Committed_AS": &m.Committed,
+	}
 	seen := 0
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[2] != "kB" {
+	for line := range strings.Lines(string(data)) {
+		key, _, _ := strings.Cut(strings.TrimSpace(line), ":")
+		into, known := targets[key]
+		if !known {
 			continue
 		}
-		var into *uint64
-		switch fields[0] {
-		case "MemTotal:":
-			into = &m.Total
-		case "MemAvailable:":
-			into = &m.Available
-		case "SwapTotal:":
-			into = &m.SwapTotal
-		case "CommitLimit:":
-			into = &m.CommitLimit
-		case "Committed_AS:":
-			into = &m.Committed
-		default:
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[0] != key+":" || fields[2] != "kB" {
 			continue
 		}
 		value, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil || value > 1<<40 {
+		if into == nil || err != nil || value > 1<<40 {
 			return m, false
 		}
 		*into = value << 10
+		targets[key] = nil
 		seen++
 	}
-	return m, seen == 5 && m.Total > 0 && m.Available <= m.Total
+	return m, seen == len(targets) && m.Total > 0 && m.Available <= m.Total
 }
 
 // bootGrowable reports whether an outer gateway can give this machine more

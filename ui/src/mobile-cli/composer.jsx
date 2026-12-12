@@ -1,29 +1,37 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUp, FileText, ImageIcon, LoaderCircle, Paperclip, Plus, Square, X } from "lucide-react";
 import { attachmentDir, files, formatSize } from "./services.mjs";
+import { pad } from "../local-time.mjs";
 import { haptic } from "./device-navigation.mjs";
 
-const stamp = () => {
-  const d = new Date(), p = (n) => String(n).padStart(2, "0");
-  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
-};
-const safeName = (name) => (name || "file").normalize("NFC").replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, "_").replace(/^\.+/, "").slice(-120) || "file";
+function attachmentName(id, name) {
+  const d = new Date();
+  const stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
+  const prefix = stamp + "-" + id + "-";
+  const safe = (name || "file").normalize("NFC").replace(/[\p{Cc}/\\:*?"<>|]/gu, "_").replace(/^\.+/, "") || "file";
+  // mobileUploadName counts UTF-8 bytes. Keep the extension and whole characters.
+  const bytes = new TextEncoder().encode(safe);
+  let start = Math.max(0, prefix.length + bytes.length - 255);
+  while ((bytes[start] & 0xc0) === 0x80) start++;
+  return prefix + new TextDecoder().decode(bytes.subarray(start));
+}
 
 // Attachments are uploaded into the project so Claude Code or Codex can read
 // them by path; the message then lists the project-relative paths.
 export function useAttachments(project) {
-  const [items, setItems] = useState([]);
+  const [uploads, setUploads] = useState([]);
+  const items = uploads.filter(item => item.project === project);
   const controllers = useRef(new Map());
   useEffect(() => () => { for (const c of controllers.current.values()) c.abort(); }, []);
   const add = useCallback((list) => {
     if (!project) return;
     for (const file of list) {
       const id = crypto.randomUUID();
-      const name = stamp() + "-" + safeName(file.name);
+      const name = attachmentName(id, file.name);
       const controller = new AbortController();
       controllers.current.set(id, controller);
-      setItems((old) => [...old, { id, name: file.name || name, size: file.size, image: (file.type || "").startsWith("image/"), status: "uploading", progress: 0 }]);
-      const update = (fields) => setItems((old) => old.map((item) => item.id === id ? { ...item, ...fields } : item));
+      setUploads((old) => [...old, { id, project, name: file.name || name, size: file.size, image: (file.type || "").startsWith("image/"), status: "uploading", progress: 0 }]);
+      const update = (fields) => setUploads((old) => old.map((item) => item.id === id ? { ...item, ...fields } : item));
       files.upload(project, attachmentDir, file, { name, signal: controller.signal, onProgress: (done, total) => update({ progress: total ? done / total : 1 }) })
         .then((result) => { update({ status: "done", path: result.path || attachmentDir + "/" + name, progress: 1 }); haptic("light"); })
         .catch((error) => { if (!controller.signal.aborted) update({ status: "error", error: error.message }); })
@@ -32,9 +40,9 @@ export function useAttachments(project) {
   }, [project]);
   const remove = useCallback((id) => {
     controllers.current.get(id)?.abort();
-    setItems((old) => old.filter((item) => item.id !== id));
+    setUploads((old) => old.filter((item) => item.id !== id));
   }, []);
-  const clear = useCallback(() => setItems([]), []);
+  const clear = useCallback(() => setUploads(old => old.filter(item => item.project !== project)), [project]);
   const uploading = items.some((item) => item.status === "uploading");
   const suffix = () => {
     const done = items.filter((item) => item.status === "done");

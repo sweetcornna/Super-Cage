@@ -105,6 +105,13 @@ func (s *Server) startClaudePanelUsage(list claudeAccountList, detected *claudeD
 	}()
 }
 
+func usageAccessError(epoch, parent context.Context) error {
+	if epoch.Err() != nil {
+		return errClaudeAccessLost
+	}
+	return parent.Err()
+}
+
 func (s *Server) usageAvailability() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -221,12 +228,7 @@ func (s *Server) checkClaudeUsage(parent context.Context, target claudeUsageTarg
 		probe = s.readClaudeGuestUsage
 	}
 	reading, probeErr := probe(ctx, target.guest, target.subject)
-	if epoch.Err() != nil {
-		err = errClaudeAccessLost
-		return err
-	}
-	if parent.Err() != nil {
-		err = parent.Err()
+	if err = usageAccessError(epoch, parent); err != nil {
 		return err
 	}
 	if err = s.usageAvailability(); err != nil {
@@ -234,12 +236,7 @@ func (s *Server) checkClaudeUsage(parent context.Context, target claudeUsageTarg
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if epoch.Err() != nil {
-		err = errClaudeAccessLost
-		return err
-	}
-	if parent.Err() != nil {
-		err = parent.Err()
+	if err = usageAccessError(epoch, parent); err != nil {
 		return err
 	}
 	list, err = s.loadClaudeAccounts()

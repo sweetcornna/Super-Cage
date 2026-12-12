@@ -40,19 +40,25 @@ type ToolNow struct {
 }
 
 var (
-	taskStates  = map[string]string{"completed": "completed", "failed": "failed", "killed": "stopped", "stopped": "stopped", "cancelled": "stopped"}
-	taskID      = regexp.MustCompile("^[A-Za-z0-9_.:-]{1,128}$")
-	launchedID  = regexp.MustCompile("running in background with ID: ([A-Za-z0-9_.:-]{1,128})")
-	noticeField = func(text, name string) string {
-		match := regexp.MustCompile("<" + name + `>\s*([^<]{1,256}?)\s*</` + name + ">").FindStringSubmatch(text)
-		if match == nil {
-			return ""
-		}
-		return match[1]
-	}
+	taskStates   = map[string]string{"completed": "completed", "failed": "failed", "killed": "stopped", "stopped": "stopped", "cancelled": "stopped"}
+	taskID       = regexp.MustCompile("^[A-Za-z0-9_.:-]{1,128}$")
+	launchedID   = regexp.MustCompile("running in background with ID: ([A-Za-z0-9_.:-]{1,128})")
+	noticeTool   = noticeField("tool-use-id")
+	noticeTask   = noticeField("task-id")
+	noticeStatus = noticeField("status")
 	// clock is the time of launches and ends seen in a stream, which has no timestamps.
 	clock = time.Now
 )
+
+func noticeField(name string) func(string) string {
+	pattern := regexp.MustCompile("<" + name + `>\s*([^<]{1,256}?)\s*</` + name + ">")
+	return func(text string) string {
+		if match := pattern.FindStringSubmatch(text); match != nil {
+			return match[1]
+		}
+		return ""
+	}
+}
 
 type toolBlock struct {
 	Type      string                     `json:"type"`
@@ -99,24 +105,30 @@ func messageBlocks(line []byte) ([]toolBlock, string, toolOutcome, bool) {
 		return nil, "", toolOutcome{}, false
 	}
 	var outcome toolOutcome
-	if json.Unmarshal(msg.Camel, &outcome) != nil {
-		_ = json.Unmarshal(msg.Snake, &outcome)
+	if len(msg.Camel) == 0 || json.Unmarshal(msg.Camel, &outcome) != nil {
+		if len(msg.Snake) > 0 {
+			_ = json.Unmarshal(msg.Snake, &outcome)
+		}
 	}
+	blocks, text, ok := messageContent(msg.Message.Content)
+	return blocks, text, outcome, ok
+}
+
+// Both messages and tool results may contain plain text or content blocks.
+func messageContent(content json.RawMessage) ([]toolBlock, string, bool) {
 	var blocks []toolBlock
-	if json.Unmarshal(msg.Message.Content, &blocks) == nil {
+	if json.Unmarshal(content, &blocks) == nil {
 		var text []string
 		for _, b := range blocks {
 			if b.Type == "text" {
 				text = append(text, b.Text)
 			}
 		}
-		return blocks, strings.Join(text, "\n"), outcome, true
+		return blocks, strings.Join(text, "\n"), true
 	}
 	var text string
-	if json.Unmarshal(msg.Message.Content, &text) == nil {
-		return nil, text, outcome, true
-	}
-	return nil, "", toolOutcome{}, false
+	err := json.Unmarshal(content, &text)
+	return nil, text, err == nil
 }
 
 func updateTools(tools []ToolActivity, role string, line []byte) ([]ToolActivity, bool) {
@@ -126,7 +138,7 @@ func updateTools(tools []ToolActivity, role string, line []byte) ([]ToolActivity
 	}
 	changed := false
 	if role == "user" && strings.HasPrefix(strings.TrimSpace(text), "<task-notification>") {
-		tool, task, state := noticeField(text, "tool-use-id"), noticeField(text, "task-id"), taskStates[noticeField(text, "status")]
+		tool, task, state := noticeTool(text), noticeTask(text), taskStates[noticeStatus(text)]
 		for i := range tools {
 			if state != "" && tools[i].Kind != "" && (tools[i].ID == tool || task != "" && tools[i].task == task) {
 				// An agent notifies each time it stops; the latest notice holds.
@@ -235,8 +247,7 @@ func settleLaunch(tools []ToolActivity, i int, b toolBlock, outcome toolOutcome)
 		}
 		tool.task = outcome.BackgroundTaskID
 		if tool.task == "" {
-			var text string
-			_ = json.Unmarshal(b.Content, &text)
+			_, text, _ := messageContent(b.Content)
 			if match := launchedID.FindStringSubmatch(text); match != nil {
 				tool.task = match[1]
 			}

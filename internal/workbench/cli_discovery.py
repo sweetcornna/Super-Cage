@@ -146,7 +146,9 @@ class Tasks:
                 self.notice(*notice, when)
             elif isinstance(content, list):
                 results = [block for block in content if isinstance(block, dict) and block.get("type") == "tool_result"]
-                outcome = row.get("toolUseResult") if len(results) == 1 and isinstance(row.get("toolUseResult"), dict) else {}
+                outcome = row.get("toolUseResult", row.get("tool_use_result"))
+                if len(results) != 1 or not isinstance(outcome, dict):
+                    outcome = {}
                 for block in results:
                     self.result(block, outcome, when)
 
@@ -289,7 +291,7 @@ def settle_tasks(tasks, alive, since):
 
 
 def child_activity(path):
-    """The tool calls of a subagent file: count, whether counted from a tail only, and the latest two."""
+    """The tool calls of a subagent file: count, whether counted from a tail only, and the latest tool being waited on."""
     with child_lock:
         return read_activity(path)
 
@@ -300,8 +302,8 @@ def read_activity(path):
     cached = child_scans.get(str(path))
     if cached is None or cached[0] != identity or cached[1] > info.st_size or info.st_size - cached[1] > CHILD_TAIL:
         start = max(0, info.st_size - CHILD_TAIL)
-        cached = (identity, start, 0, start > 0, [], start == 0)
-    _, offset, calls, partial, recent, aligned = cached
+        cached = (identity, start, 0, start > 0, None, start == 0)
+    _, offset, calls, partial, shown, aligned = cached
     if offset < info.st_size:
         with open(path, "rb") as stream:
             stream.seek(offset)
@@ -322,12 +324,12 @@ def read_activity(path):
             for block in row["message"]["content"]:
                 if isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("name"), str) and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", block["name"]):
                     calls += 1
-                    recent = (recent + [(block["name"], tool_detail(block.get("input")))])[-2:]
+                    if block["name"] not in WAIT_TOOLS or shown is None:
+                        shown = (block["name"], tool_detail(block.get("input")))
         offset += end
     if len(child_scans) > 256:
         child_scans.clear()
-    child_scans[str(path)] = (identity, offset, calls, partial, recent, True)
-    shown = recent[-2] if len(recent) == 2 and recent[-1][0] in WAIT_TOOLS else recent[-1] if recent else None
+    child_scans[str(path)] = (identity, offset, calls, partial, shown, True)
     activity = {"calls": calls}
     if partial:
         activity["calls_partial"] = True

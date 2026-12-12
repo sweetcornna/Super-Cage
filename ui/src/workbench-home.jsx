@@ -21,14 +21,11 @@ import { isCodexSession, ownerState } from "./session-provider.mjs";
 import { SafetyMessage } from "./safety-message";
 import { SetupProgress } from "./setup-progress";
 import { isCloudWorkbench, isRemoteClient } from "./client-context.mjs";
+import { greeting, relativeDay } from "./local-time.mjs";
+import { newestFirst } from "./session-order.mjs";
 import { projectName } from "./workspace-state.mjs";
 
 const RECENT_LIMIT = 5;
-
-export function greeting(date = new Date()) {
-  const hour = date.getHours();
-  return hour < 5 ? "夜深了" : hour < 11 ? "早上好" : hour < 13 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
-}
 
 const dayFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 export function relativeTime(value, now = Date.now()) {
@@ -38,8 +35,7 @@ export function relativeTime(value, now = Date.now()) {
   if (minutes < 1) return "刚刚";
   if (minutes < 60) return minutes + " 分钟前";
   if (minutes < 24 * 60) return Math.floor(minutes / 60) + " 小时前";
-  if (minutes < 48 * 60) return "昨天";
-  return dayFormat.format(time);
+  return relativeDay(time, now) || dayFormat.format(time);
 }
 
 // The workbench home (brand/design-language.md §6): a greeting, one calm
@@ -57,9 +53,9 @@ export function WorkbenchHome({
   const night = hour < 6 || hour >= 18;
   const ready = running && status.ready;
   const stopped = !busy && !running && !storageRecovery && !setupProgress;
-  const recent = useMemo(() => [...sessions]
+  const recent = useMemo(() => sessions
     .filter((session) => session.title)
-    .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || String(b.updated_at || "").localeCompare(String(a.updated_at || "")))
+    .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || newestFirst(a, b))
     .slice(0, RECENT_LIMIT), [sessions]);
   const projectRows = useMemo(() => projects.map((path) => {
     const folders = groups.find((group) => group.workspace === path)?.folders || [path];

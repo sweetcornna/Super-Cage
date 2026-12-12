@@ -339,10 +339,10 @@ func Relay(ctx context.Context, ws *controlwire.Conn, stdin io.Reader, stdout io
 		if kind != controlwire.BinaryMessage {
 			continue
 		}
-		if _, err := io.Copy(writer, reader); err != nil {
-			break
-		}
-		if writer.Flush() != nil {
+		if _, err := io.Copy(writer, reader); err != nil || writer.Flush() != nil {
+			// SSH can close stdout before stdin reports EOF. Tell the controller
+			// about the exit before closing the socket, just as on input EOF.
+			_ = ws.WriteClose()
 			break
 		}
 	}

@@ -112,6 +112,9 @@ func TestClientPresenceAttachKeepsOneGuestQuick(t *testing.T) {
 	}
 	s := transferMountServer(t, true, "current")
 	s.clientsTracked = true
+	// Keep the first attach, without the unlocked account's independent
+	// background writes of Claude and Codex launch schedules.
+	s.account.lock()
 	manifest, err := json.Marshal(cage.RequiredGuestManifest())
 	if err != nil {
 		t.Fatal(err)
@@ -135,18 +138,9 @@ func TestClientPresenceAttachKeepsOneGuestQuick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var scripts []string
-	for len(data) > 0 {
-		size, rest, _ := strings.Cut(string(data), "\n")
-		n, err := strconv.Atoi(size)
-		if err != nil || n > len(rest) {
-			t.Fatalf("bad log %q", data)
-		}
-		scripts = append(scripts, rest[:n])
-		data = []byte(rest[n:])
-	}
-	if len(scripts) != 2 || scripts[0] != "true" || scripts[1] != guestConnectionSnapshot {
-		t.Fatalf("guest scripts during attach: %d, want the opener and one snapshot", len(scripts))
+	want := "4\ntrue" + strconv.Itoa(len(guestConnectionSnapshot)) + "\n" + guestConnectionSnapshot
+	if string(data) != want {
+		t.Fatalf("expected only the opener and one snapshot, got %d bytes, want %d", len(data), len(want))
 	}
 	s.mu.Lock()
 	presence := s.clients

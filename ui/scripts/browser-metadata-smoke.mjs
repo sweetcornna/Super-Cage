@@ -5,10 +5,18 @@ import { createWorkbench } from "./workbench-fixture.mjs";
 import { startDisplay } from "./rfb-wire-fixture.mjs";
 
 const writes = [];
+let revision = 1;
 const display = await startDisplay(process.env.CAGE_UI_URL || "http://127.0.0.1:5198");
 const { browser, page, state, errors } = await createWorkbench({
   mockWebSockets: false, url: display.url,
-  nativeRequest: body => { if (body.action === "clipboardWrite") writes.push(body.text); return true; },
+  nativeRequest: body => {
+    if (body.action === "clipboardRevision") return revision;
+    if (body.action !== "clipboardSyncWrite" && body.action !== "clipboardWrite") return true;
+    if (body.action === "clipboardSyncWrite" && body.revision !== revision) return { revision, superseded: true };
+    writes.push(body.text);
+    revision++;
+    return body.action === "clipboardWrite" ? true : { revision };
+  },
 });
 await page.addInitScript(() => {
   window.EventSource = class extends EventTarget {

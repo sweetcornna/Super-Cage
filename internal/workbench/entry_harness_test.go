@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -100,8 +101,9 @@ func startEntryGuest(t *testing.T, s *Server, dir string) *entryGuest {
 	if err := os.WriteFile(filepath.Join(g.dir, "authorized_keys"), ssh.MarshalAuthorizedKey(hopKey.PublicKey()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The guest's /etc/claude-cage/environment.
-	if err := os.WriteFile(filepath.Join(g.dir, "environment"), []byte("TZ=Asia/Tokyo\nLANG=ja_JP.UTF-8\nLC_ALL=ja_JP.UTF-8\nCAGE_LANGUAGE=ja\n"), 0o600); err != nil {
+	// Keep LANG distinct from the host, but use a portable LC_ALL so
+	// login scripts don't replace an unavailable locale.
+	if err := os.WriteFile(filepath.Join(g.dir, "environment"), []byte("TZ=Asia/Tokyo\nLANG=ja_JP.UTF-8\nLC_ALL=C\nCAGE_LANGUAGE=ja\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	shim := fmt.Sprintf("#!/bin/sh\nexport HOME=%[1]q ZDOTDIR=%[1]q XDG_CONFIG_HOME=%[1]q/.config XDG_DATA_HOME=%[1]q/.local/share XDG_CACHE_HOME=%[1]q/.cache XDG_STATE_HOME=%[1]q/.local/state\n"+
@@ -131,7 +133,7 @@ PermitUserRC no
 PrintMotd no
 PrintLastLog no
 LogLevel VERBOSE
-SetEnv TZ=Asia/Tokyo LANG=ja_JP.UTF-8 LC_ALL=ja_JP.UTF-8 ZDOTDIR=%s
+SetEnv TZ=Asia/Tokyo LANG=ja_JP.UTF-8 LC_ALL=C HISTFILE=/dev/null ZDOTDIR=%s
 ForceCommand %s
 `, filepath.Join(g.dir, "host_ed25519"), filepath.Join(g.dir, "authorized_keys"), home, filepath.Join(g.dir, "shim.sh"))
 	if err := os.WriteFile(filepath.Join(g.dir, "sshd_config"), []byte(config), 0o600); err != nil {
@@ -231,21 +233,6 @@ type entryFixture struct {
 	hostKey  ssh.PublicKey
 }
 
-// entryTestController is agentTestController with symlinks resolved, so the
-// project path a terminal checks is the one the profile names.
-func entryTestController(t *testing.T) *Server {
-	t.Helper()
-	s := agentTestController(t)
-	resolved, err := filepath.EvalSymlinks(s.profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resolved != s.profile {
-		s.profile, s.configPath = resolved, filepath.Join(resolved, "config.json")
-	}
-	return s
-}
-
 // entryRealHomeGuard fails the test when anything of the entry's in the real
 // home of this computer's user changed while it ran. It only reads. OpenSSH
 // expands ~ from the user database, not from $HOME, so the guard does too.
@@ -285,10 +272,17 @@ func entryRealHomeGuard(t *testing.T) {
 	})
 }
 
-func newEntryFixture(t *testing.T, guest bool) *entryFixture {
+func newEntryFixture(t *testing.T, guest bool, configure ...func(*http.Server)) *entryFixture {
 	t.Helper()
 	entryRealHomeGuard(t)
-	s := entryTestController(t)
+	s := testServer(t)
+	serveAgentTestController(t, s, configure...)
+	// The terminal and the profile must see the same path through symlinks.
+	resolved, err := filepath.EvalSymlinks(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.profile, s.configPath = resolved, filepath.Join(resolved, "config.json")
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

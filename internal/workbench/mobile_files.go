@@ -210,14 +210,18 @@ func (s *Server) listProjectDirectory(project, rel string) ([]mobileFileEntry, b
 		return nil, false, fileFailure(http.StatusConflict, "无法读取文件夹")
 	}
 	defer f.Close()
-	var items []fs.DirEntry
+	type directoryEntry struct {
+		fs.DirEntry
+		lower string
+	}
+	var items []directoryEntry
 	truncated := false
 	for {
 		batch, err := f.ReadDir(256)
-		for _, item := range batch {
+		for _, entry := range batch {
 			// A name the phone cannot send back is not listed.
-			if name := item.Name(); utf8.ValidString(name) && !strings.ContainsFunc(name, unicode.IsControl) {
-				items = append(items, item)
+			if name := entry.Name(); utf8.ValidString(name) && !strings.ContainsFunc(name, unicode.IsControl) {
+				items = append(items, directoryEntry{entry, strings.ToLower(name)})
 			}
 		}
 		if errors.Is(err, io.EOF) || (err == nil && len(batch) == 0) {
@@ -231,14 +235,14 @@ func (s *Server) listProjectDirectory(project, rel string) ([]mobileFileEntry, b
 			break
 		}
 	}
-	slices.SortFunc(items, func(a, b fs.DirEntry) int {
+	slices.SortFunc(items, func(a, b directoryEntry) int {
 		if a.IsDir() != b.IsDir() {
 			if a.IsDir() {
 				return -1
 			}
 			return 1
 		}
-		if c := strings.Compare(strings.ToLower(a.Name()), strings.ToLower(b.Name())); c != 0 {
+		if c := strings.Compare(a.lower, b.lower); c != 0 {
 			return c
 		}
 		return strings.Compare(a.Name(), b.Name())
@@ -246,7 +250,7 @@ func (s *Server) listProjectDirectory(project, rel string) ([]mobileFileEntry, b
 	if len(items) > mobileFileEntries {
 		items, truncated = items[:mobileFileEntries], true
 	}
-	entries := []mobileFileEntry{}
+	entries := make([]mobileFileEntry, 0, len(items))
 	for _, item := range items {
 		info, err := item.Info()
 		if err != nil {

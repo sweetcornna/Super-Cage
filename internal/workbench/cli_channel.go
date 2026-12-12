@@ -112,20 +112,19 @@ type terminalConversation struct {
 func cliChannelCommand(mode, argument string) string {
 	// Versioned helpers let an open terminal keep its original protocol while a
 	// rebuilt host begins new sessions. No account configuration is overwritten.
-	bootstrap := fmt.Sprintf(`import base64,gzip,os,pathlib,sys,tempfile
-d=pathlib.Path.home()/".local/share/cage/cli-channel-code"
-d.mkdir(parents=True,exist_ok=True,mode=0o700)
-n="%s"
-a=gzip.decompress(base64.b85decode("%s")).replace(b"\xff",b"    ").decode().split("\0")
+	bootstrap := fmt.Sprintf(`import base64,gzip,os,sys,tempfile
+d=os.path.expanduser("~/.local/share/cage/cli-channel-code")
+os.makedirs(d,0o700,exist_ok=True)
+n=d+"/%s"
+a=gzip.decompress(base64.b85decode("%s")).replace(b"\xff",b"    ").split(b"\0")
 for s,v in zip((".py",".resume.md",".account-resume.md"),a):
- p=d/(n+s)
- if not p.exists():
+ p=n+s
+ if not os.path.exists(p):
   with tempfile.NamedTemporaryFile(dir=d,delete=False) as f:
-   f.write(v.encode())
-   t=f.name
-  os.replace(t,p)
-p=d/(n+".py")
-os.execv(sys.executable,[sys.executable,"-I",str(p),*sys.argv[1:]])
+   f.write(v)
+  os.replace(f.name,p)
+x=sys.executable
+os.execl(x,x,"-I",n+".py",*sys.argv[1:])
 `, cliChannelVersion, cliChannelEncoded)
 	return shellescape.QuoteCommand([]string{"python3", "-I", "-c", bootstrap, mode, argument})
 }

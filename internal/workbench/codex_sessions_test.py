@@ -493,6 +493,15 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual(self.send(ended), {"ok": True})
         self.assertNotIn("lease", self.state(ended))
 
+    def desktop_proc(self, process, cmdline):
+        proc = self.home / "proc"
+        entry = proc / str(process.pid)
+        (entry / "fd").mkdir(parents=True)
+        (entry / "cmdline").write_bytes(cmdline)
+        # Keep the real start time used when the TUI took its lease.
+        (entry / "stat").symlink_to(sessions.PROC / str(process.pid) / "stat")
+        return proc
+
     def test_new_desktop_session_binds_once_and_its_thread_is_withheld_until_then(self):
         connection, lease = str(uuid.uuid4()), str(uuid.uuid4())
         process = self.launch(connection, lease)
@@ -506,9 +515,7 @@ class CodexSessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "电脑的 Codex 终端"):
             self.send(str(uuid.uuid4()), thread)
         # The process holding it binds it.
-        proc = self.home / "proc"
-        (proc / str(process.pid) / "fd").mkdir(parents=True)
-        (proc / str(process.pid) / "cmdline").write_bytes(b"node\0/usr/lib/codex.js\0")
+        proc = self.desktop_proc(process, b"node\0/usr/lib/codex.js\0")
         os.symlink(path, proc / str(process.pid) / "fd" / "7")
         with patch.object(sessions, "PROC", proc):
             listed = sessions.discover({"accounts": ["default"], "workspaces": [str(self.project)]})
@@ -565,9 +572,7 @@ class CodexSessionTests(unittest.TestCase):
         other, other_path = self.rollout(self.turn_rows("after /new", "ok"))
         connection = str(uuid.uuid4())
         process = self.launch(connection, thread=thread)
-        proc = self.home / "proc"
-        (proc / str(process.pid) / "fd").mkdir(parents=True)
-        (proc / str(process.pid) / "cmdline").write_bytes(b"codex\0")
+        proc = self.desktop_proc(process, b"codex\0")
         os.symlink(other_path, proc / str(process.pid) / "fd" / "9")
         with patch.object(sessions, "PROC", proc):
             listed = sessions.discover({"accounts": ["default"], "workspaces": [str(self.project)]})

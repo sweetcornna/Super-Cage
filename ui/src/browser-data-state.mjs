@@ -1,3 +1,6 @@
+import { calendarDate, momentLabel, relativeDay, startOfDay } from "./local-time.mjs";
+export { momentLabel, timeLabel } from "./local-time.mjs";
+
 // Pure helpers for browser data management (browser-data.jsx): ranges,
 // categories, sizes, result sentences and the day grouping of history.
 
@@ -73,25 +76,11 @@ export function autoLine(auto, format = time => momentLabel(time)) {
   return "尚未自动清理过。";
 }
 
-const dayMs = 86_400_000;
-const startOfDay = time => { const day = new Date(time); day.setHours(0, 0, 0, 0); return day.getTime(); };
 const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 export function dayLabel(time, now = Date.now()) {
-  const day = startOfDay(time), today = startOfDay(now);
-  const date = new Date(time), text = `${date.getMonth() + 1}月${date.getDate()}日`;
-  if (day === today) return `今天 · ${text}`;
-  if (day === today - dayMs) return `昨天 · ${text}`;
-  if (new Date(time).getFullYear() !== new Date(now).getFullYear()) return `${date.getFullYear()}年${text} ${weekdays[date.getDay()]}`;
-  return `${text} ${weekdays[date.getDay()]}`;
-}
-
-export const timeLabel = time => new Date(time).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-
-// A moment inside a sentence: 今天 14:04, 昨天 09:30, 11月20日 14:04, 2025年11月20日 14:04.
-export function momentLabel(time, now = Date.now()) {
-  const day = startOfDay(time), today = startOfDay(now), date = new Date(time);
-  const year = date.getFullYear() !== new Date(now).getFullYear() ? `${date.getFullYear()}年` : "";
-  return `${day === today ? "今天" : day === today - dayMs ? "昨天" : `${year}${date.getMonth() + 1}月${date.getDate()}日`} ${timeLabel(time)}`;
+  const date = new Date(time), label = relativeDay(date, now);
+  if (label) return `${label} · ${date.getMonth() + 1}月${date.getDate()}日`;
+  return `${calendarDate(date, now)} ${weekdays[date.getDay()]}`;
 }
 
 // Items arrive newest first; consecutive items of one day share a heading.
@@ -101,7 +90,7 @@ export function groupByDay(items, now = Date.now()) {
     const start = startOfDay(item.time);
     let group = groups.at(-1);
     if (!group || group.start !== start) {
-      group = { start, end: start + dayMs, label: dayLabel(item.time, now), items: [] };
+      group = { start, end: startOfDay(item.time, 1), label: dayLabel(item.time, now), items: [] };
       groups.push(group);
     }
     group.items.push(item);
