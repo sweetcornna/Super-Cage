@@ -540,6 +540,13 @@ class DiscoveryTests(unittest.TestCase):
         send(2, "watch", dict(self.request, known=reply["hash"], timeout=20))
         send(3, "nonsense", {})
         self.assertEqual(receive()[:2], (3, 1))
+        # Cancel the watch before changing the registry it is watching.
+        started = time.monotonic()
+        server.stdin.write(b"C 2\n")
+        server.stdin.flush()
+        ident, exit, output = receive()
+        self.assertEqual((ident, exit, json.loads(output)["changed"]), (2, 0, False))
+        self.assertLess(time.monotonic() - started, 5)
         # A request that fails in the channel helper's own code is refused on
         # its own; the process keeps serving.
         self.agents.write_text("not a listing")
@@ -549,12 +556,6 @@ class DiscoveryTests(unittest.TestCase):
         self.agents.write_text("[]")
         send(5, "discover", self.request)
         self.assertEqual(receive()[:2], (5, 0))
-        started = time.monotonic()
-        server.stdin.write(b"C 2\n")
-        server.stdin.flush()
-        ident, exit, output = receive()
-        self.assertEqual((ident, exit, json.loads(output)["changed"]), (2, 0, False))
-        self.assertLess(time.monotonic() - started, 5)
         server.stdin.write(b"garbage\n")
         server.stdin.flush()
         self.assertEqual(server.wait(5), 0)

@@ -1,20 +1,20 @@
 // What a session shows about its account at a quota limit and at a switch.
 // Desktop and phone render the same sentences from the same server reply.
+import { monthDayTime } from "./local-time.mjs";
 
 export const WINDOW_NAMES = { five_hour: "5 小时限额", seven_day: "周限额" };
 
 export function resetLabel(seconds, timeZone) {
   if (!seconds) return "";
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
-    month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone,
-  }).formatToParts(new Date(seconds * 1000)).map((part) => [part.type, part.value]));
+  const parts = monthDayTime(new Date(seconds * 1000), timeZone);
   return `${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
 }
 
+const resetSuffix = (seconds, zone) => seconds ? `，${resetLabel(seconds, zone)} 重置` : "";
+
 // "A 的额度已用完（周限额，11/27 18:00 重置）"
 export function limitPhrase(label, window, resetsAt, timeZone) {
-  const when = resetsAt ? `，${resetLabel(resetsAt, timeZone)} 重置` : "";
-  return `${label} 的额度已用完（${WINDOW_NAMES[window] || "额度限制"}${when}）`;
+  return `${label} 的额度已用完（${WINDOW_NAMES[window] || "额度限制"}${resetSuffix(resetsAt, timeZone)}）`;
 }
 
 // The server reply tells which fields and actions it knows; an older server
@@ -47,7 +47,6 @@ export function waitingLine(view, timeZone) {
   const handoff = view?.handoff;
   if (!handoff?.waiting || handoffAPI(view) < 2) return "";
   const source = view.session?.account_label || "当前账号";
-  const when = resetLabel(handoff.wait_until, timeZone);
   if (handoff.waiting === "source") {
     return `${limitPhrase(source, handoff.window, handoff.resets_at, timeZone)}，正在等它恢复。也可以在账号菜单中直接换一个账号。`;
   }
@@ -55,6 +54,7 @@ export function waitingLine(view, timeZone) {
     const reason = String(handoff.refusal || "").replace(/[。.]?$/, "。");
     return `${limitPhrase(source, handoff.window, handoff.resets_at, timeZone)}，自动接续没有完成：${reason}账号或会话有变化时会再试；也可以在账号菜单中直接选一个账号。`;
   }
+  const when = resetLabel(handoff.wait_until, timeZone);
   const first = when ? `${handoff.wait_label} 将在 ${when} 最先恢复` : "要等账号恢复";
   return `可以接续的账号额度都已用完：${first}${handoff.automatic ? "，届时自动继续" : ""}。也可以在账号菜单中直接选一个账号。`;
 }
@@ -67,12 +67,9 @@ export function switchTargets(view) {
 
 export function targetNote(target, timeZone) {
   if (target.status !== "ready") return "未登录";
-  if (target.exhausted) return `额度已用完，${resetLabel(target.resets_at, timeZone)} 重置`;
-  const notes = [];
-  if (target.remaining >= 0) notes.push(`剩余 ${Math.round(target.remaining)}%`);
-  else notes.push("额度未知");
-  if (!target.enabled) notes.push("未参与自动分配");
-  return notes.join(" · ");
+  if (target.exhausted) return "额度已用完" + resetSuffix(target.resets_at, timeZone);
+  const note = target.remaining >= 0 ? `剩余 ${Math.round(target.remaining)}%` : "额度未知";
+  return target.enabled ? note : note + " · 未参与自动分配";
 }
 
 export const targetSelectable = (target) => target?.status === "ready";

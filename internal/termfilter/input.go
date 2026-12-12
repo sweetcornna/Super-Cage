@@ -348,6 +348,9 @@ func settingReply(data []byte) (int, bool) {
 // csiQuery names the answer a control sequence asks for, reading its
 // parameter as a number the way terminal applications do (06n is 6n).
 func csiQuery(body []byte, final byte) Reply {
+	if final != 'c' && final != 'n' && final != 'p' {
+		return ReplyNone
+	}
 	var marker byte
 	if len(body) > 0 && body[0] >= '<' && body[0] <= '?' {
 		marker, body = body[0], body[1:]

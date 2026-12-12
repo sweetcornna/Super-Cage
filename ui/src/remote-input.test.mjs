@@ -1,3 +1,4 @@
+import { base64ToBytes } from "./base64.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -75,7 +76,7 @@ function fixture(native = false, browserComposition = false, options = {}) {
     TextEncoder,
     Blob,
     Uint8Array,
-    atob,
+    base64ToBytes,
     ClipboardItem: class { constructor(values) { this.values = values; } },
     navigator: { clipboard: { write: async values => writes.push(values) } },
     api: options.api || (async () => { throw new Error("unexpected API request"); }),

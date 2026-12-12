@@ -28,14 +28,7 @@ import (
 )
 
 func TestCodexSessionsHelper(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 unavailable")
-	}
-	cmd := exec.Command(python, "-I", "codex_sessions_test.py")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("codex session helper: %v\n%s", err, output)
-	}
+	testPythonHelper(t, "codex_sessions_test.py")
 }
 
 func TestCodexSessionsCommandFitsGuestArgument(t *testing.T) {
@@ -1776,6 +1769,7 @@ func TestCodexSessionThroughShippedHelper(t *testing.T) {
 	project, _ := filepath.EvalSymlinks(t.TempDir())
 	s.preferences.Workspace = project
 	home, _ := filepath.EvalSymlinks(t.TempDir())
+	installCodexRouteFixture(t, home)
 	bin := filepath.Join(home, "bin")
 	if err := os.Mkdir(bin, 0700); err != nil {
 		t.Fatal(err)

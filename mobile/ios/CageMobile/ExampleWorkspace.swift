@@ -63,7 +63,8 @@ enum ExampleWorkspace {
       const ROOT = "/workspace";
       const encoder = new TextEncoder(), decoder = new TextDecoder();
       const now = () => new Date().toISOString();
-      const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+      const minutesAgo = minutes => Date.now() - minutes * 60000;
+      const ago = minutes => new Date(minutesAgo(minutes)).toISOString();
       const hex = count => Array.from(crypto.getRandomValues(new Uint8Array(count)), byte => byte.toString(16).padStart(2, "0")).join("");
       const toBase64 = bytes => {
         let text = "";
@@ -138,11 +139,11 @@ enum ExampleWorkspace {
       const files = new Map();
       const parentOf = path => path.slice(0, path.lastIndexOf("/"));
       const ensureDir = (path, minutes) => {
-        for (; path.startsWith(ROOT + "/") && !files.has(path); path = parentOf(path)) files.set(path, {type: "dir", mtime: Date.now() / 1000 - minutes * 60});
+        for (; path.startsWith(ROOT + "/") && !files.has(path); path = parentOf(path)) files.set(path, {type: "dir", mtime: minutesAgo(minutes)});
       };
       const put = (path, text, minutes = 600) => {
         ensureDir(parentOf(path), minutes);
-        files.set(path, {type: "file", bytes: typeof text === "string" ? encoder.encode(text) : text, mtime: Date.now() / 1000 - minutes * 60});
+        files.set(path, {type: "file", bytes: typeof text === "string" ? encoder.encode(text) : text, mtime: minutesAgo(minutes)});
       };
       const demo = ROOT + "/demo-site", notes = ROOT + "/notes";
       put(demo + "/README.md", "# 示例网站\n\n这是示例工作台里的演示项目，内容都是虚构的。\n\n## 目录\n\n- `index.html` 首页\n- `styles.css` 样式\n- `src/main.js` 脚本\n", 300);

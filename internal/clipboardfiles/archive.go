@@ -103,11 +103,14 @@ func Write(output io.Writer, paths []string) error {
 	writer := tar.NewWriter(output)
 	names := map[string]bool{}
 	for _, selected := range paths {
+		// Walk must see a final symlink itself, even for a path ending in "/".
+		selected = strings.TrimRight(filepath.FromSlash(selected), string(filepath.Separator))
 		name := filepath.Base(selected)
 		if !filepath.IsAbs(selected) || !validName(name) || names[name] {
 			return errors.New("剪贴板文件名称无效或重复")
 		}
 		names[name] = true
+		parent := filepath.Dir(selected)
 		err := filepath.Walk(selected, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return errors.New("无法读取所选剪贴板文件")
@@ -115,7 +118,7 @@ func Write(output io.Writer, paths []string) error {
 			if !(info.Mode().IsRegular() || info.IsDir()) || info.Size() > FileLimit {
 				return errors.New("剪贴板支持普通文件和文件夹，每个文件最多 2 GB")
 			}
-			relative, err := filepath.Rel(filepath.Dir(selected), path)
+			relative, err := filepath.Rel(parent, path)
 			if err != nil {
 				return err
 			}
@@ -225,7 +228,6 @@ func Copy(paths []string) ([]string, error) {
 
 func copyFiles(paths []string, directory func() (string, error)) ([]string, error) {
 	reader, writer := io.Pipe()
-	defer reader.Close()
 	done := make(chan error, 1)
 	go func() { err := Write(writer, paths); writer.CloseWithError(err); done <- err }()
 	copied, err := read(reader, directory)

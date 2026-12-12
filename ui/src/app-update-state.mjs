@@ -4,6 +4,9 @@
 // app-updates.jsx draws it. The confirmation and the 设置 → 关于 rows are in
 // app-update-texts.mjs, which only lazy chunks load.
 
+import { formatWhen } from "./local-time.mjs";
+export { formatWhen };
+
 export const activeShellPhases = new Set(["checking", "downloading", "downloaded", "verifying", "installing"]);
 
 const chainBusyLabels = {
@@ -29,7 +32,7 @@ const idleWaits = new Set(["busy", "not_held", "changed", "user_active", "user_u
   "host_unknown", "dark_wake", "lid_closed", "low_battery", "display_held"]);
 
 const versionOf = (shell, status) => shell?.latestVersion || status?.pending?.version || "";
-const percentOf = (shell) => (shell?.totalBytes > 0 ? Math.max(0, Math.min(100, Math.floor(((shell.receivedBytes || 0) / shell.totalBytes) * 100))) : null);
+const percentOf = (shell) => (shell?.totalBytes > 0 ? Math.max(0, Math.min(100, Math.floor((shell.receivedBytes || 0) * 100 / shell.totalBytes))) : null);
 
 // The gateway's plain-text refusal for a cloud connection
 // (appUpdateLocalRequired in internal/workbench/app_update.go).
@@ -46,18 +49,6 @@ export function readStatusFailure(error) {
   if (error.status === 423) return { kind: "locked", message: "解锁 Super Cage 后可查看升级设置" };
   if (error.status === 403) return { kind: "forbidden", message: "只能在本机 Super Cage 窗口中查看升级设置" };
   return { kind: "unreachable", message };
-}
-
-// "11月21日 03:12" in the given (or local) time zone.
-export function formatWhen(iso, timeZone) {
-  const date = new Date(iso || "");
-  if (Number.isNaN(date.getTime())) return "";
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
-      .formatToParts(date)
-      .map((part) => [part.type, part.value]),
-  );
-  return `${parts.month}月${parts.day}日 ${parts.hour}:${parts.minute}`;
 }
 
 const hidden = { visible: false, label: "", hint: "", disabled: true, busy: false, tone: "normal", percent: null, action: null };

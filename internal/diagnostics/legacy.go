@@ -1,7 +1,7 @@
 package diagnostics
 
 import (
-	"io"
+	"bytes"
 	"os"
 	"path/filepath"
 )
@@ -33,24 +33,17 @@ func (s *Store) ImportLegacy(profile string) error {
 			return err
 		}
 		const limit = 256 << 10
-		if st.Size() > limit {
-			_, _ = f.Seek(st.Size()-limit, io.SeekStart)
-		}
-		r := io.LimitReader(f, limit)
-		if st.Size() > limit { // Discard the cut line before framing secret values.
-			var one [1]byte
-			for {
-				n, e := r.Read(one[:])
-				if n == 0 || e != nil || one[0] == '\n' {
-					break
-				}
-			}
-		}
-		stream := s.Stream("legacy", "warn")
-		_, err = io.Copy(stream, r)
-		_ = stream.Close()
+		// Include the preceding byte so a line starting at the limit survives.
+		data := make([]byte, min(st.Size(), limit+1))
+		_, err = f.ReadAt(data, st.Size()-int64(len(data)))
 		f.Close()
 		if err != nil {
+			return err
+		}
+		if len(data) > limit {
+			_, data, _ = bytes.Cut(data, []byte{'\n'})
+		}
+		if err = s.Capture("legacy", "warn", bytes.NewReader(data)); err != nil {
 			return err
 		}
 		if err = os.Remove(path); err != nil {

@@ -6,8 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,29 +23,30 @@ import (
 func agentTestController(t *testing.T) *Server {
 	t.Helper()
 	s := testServer(t)
+	serveAgentTestController(t, s)
+	return s
+}
+
+func serveAgentTestController(t *testing.T, s *Server, configure ...func(*http.Server)) {
+	t.Helper()
 	identity, err := currentController()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.identity = identity
-	server := httptest.NewServer(s.handler())
+	s.identity, s.proofKey = identity, randomToken()
+	server := httptest.NewUnstartedServer(http.NotFoundHandler())
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	s.origin = "http://localhost:" + strconv.Itoa(port)
+	server.Config.Handler = s.handler()
+	for _, setup := range configure {
+		setup(server.Config)
+	}
+	server.Start()
 	t.Cleanup(server.Close)
-	u, _ := url.Parse(server.URL)
-	port, _ := strconv.Atoi(u.Port())
-	s.origin = "http://localhost:" + u.Port()
-	lock, err := openControllerLock(s.profile, os.O_CREATE|os.O_RDWR)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = lockController(lock); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { unlockController(lock); lock.Close() })
-	s.proofKey = randomToken()
+	holdControllerLock(t, s.profile)
 	if err := writePrivate(filepath.Join(s.profile, "control.json"), s.controlRecord(port)); err != nil {
 		t.Fatal(err)
 	}
-	return s
 }
 
 func TestAgentAuthenticationAndLockedAccount(t *testing.T) {

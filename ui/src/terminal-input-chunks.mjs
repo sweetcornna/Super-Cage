@@ -13,18 +13,15 @@ const answerLimit = 128;
 // takeInput is the next chunk of the queued text to send.
 export function takeInput(text) {
   if (text.length <= inputChunk) return text;
-  let end = inputChunk;
-  for (let at = text.indexOf("\x1b"); at >= 0 && at < end; ) {
-    const seq = sequenceEnd(text, at);
-    if (seq > end && end - at < answerLimit && at > 0) {
-      end = at;
-      break;
-    }
-    at = text.indexOf("\x1b", Math.max(at + 1, seq));
+  // Search only this chunk, not the rest of a large paste on every send.
+  const chunk = text.slice(0, inputChunk);
+  for (let at = chunk.indexOf("\x1b"); at >= 0; ) {
+    const end = sequenceEnd(text, at);
+    if (end > inputChunk && inputChunk - at < answerLimit) return chunk.slice(0, at);
+    at = chunk.indexOf("\x1b", end);
   }
-  const code = text.charCodeAt(end - 1);
-  if (end === inputChunk && code >= 0xd800 && code <= 0xdbff) end--;
-  return text.slice(0, end);
+  const code = chunk.charCodeAt(inputChunk - 1);
+  return code >= 0xd800 && code <= 0xdbff ? chunk.slice(0, -1) : chunk;
 }
 
 // sequenceEnd measures the escape sequence at text[at] by its structure, as

@@ -113,8 +113,7 @@ func confirmedLimit(list claudeAccountList, record *mobileRecord, now time.Time)
 	if source == nil || record.AccountFailure != "rate_limit" {
 		return false
 	}
-	window, _ := source.exhaustedWindow(now)
-	return window != ""
+	return source.quotaState(now).window != ""
 }
 
 // runningTasks counts the source's subagents and background tasks still
@@ -148,9 +147,8 @@ func manualSwitchTargets(list claudeAccountList, record *mobileRecord, now time.
 		if a.ID == record.Account.ID {
 			continue
 		}
-		room, _ := a.headroom(now)
-		window, reset := a.exhaustedWindow(now)
-		targets = append(targets, claudeSwitchTarget{a.ID, a.Label, a.Status, a.Enabled, window, reset, room})
+		q := a.quotaState(now)
+		targets = append(targets, claudeSwitchTarget{a.ID, a.Label, a.Status, a.Enabled, q.window, q.reset, q.room})
 	}
 	return targets
 }
@@ -158,33 +156,28 @@ func manualSwitchTargets(list claudeAccountList, record *mobileRecord, now time.
 // Automatic continuation moves a history only within its 接续分组. Accounts
 // without one form an implicit group once the person said yes to that; an
 // account given its own group stays apart.
-func automaticSwitchTargets(list claudeAccountList, record *mobileRecord, implicit bool, now time.Time) []claudeSwitchOption {
-	options := []claudeSwitchOption{}
+func automaticSwitchTargets(list claudeAccountList, record *mobileRecord, implicit bool, now time.Time) []claudeAccount {
 	source := claudeSwitchSource(list, record)
 	if list.Scheduling.Mode == "manual" || source == nil || source.HandoffGroup == "" && !implicit {
-		return options
+		return nil
 	}
-	for _, a := range list.Accounts {
-		_, available := a.headroom(now)
-		if a.ID != source.ID && a.Enabled && a.Status == "ready" && a.HandoffGroup == source.HandoffGroup && available {
-			options = append(options, claudeSwitchOption{a.ID, a.Label})
+	return source.groupTargets(list.Accounts, now)
+}
+
+func (source *claudeAccount) groupTargets(accounts []claudeAccount, now time.Time) []claudeAccount {
+	options := make([]claudeAccount, 0, len(accounts)-1)
+	for _, a := range accounts {
+		if a.ID != source.ID && a.Enabled && a.Status == "ready" && a.HandoffGroup == source.HandoffGroup && a.quotaState(now).window == "" {
+			options = append(options, a)
 		}
 	}
 	return options
 }
 
 // bestClaudeTarget applies the scheduling mode to the given targets.
-func bestClaudeTarget(list claudeAccountList, options []claudeSwitchOption, active map[string]int, logins map[string]bool, last string, now time.Time) string {
-	candidates := claudeAccountList{Scheduling: list.Scheduling}
-	candidates.Scheduling.Preferred = ""
-	for _, a := range list.Accounts {
-		for _, option := range options {
-			if option.ID == a.ID {
-				candidates.Accounts = append(candidates.Accounts, a)
-			}
-		}
-	}
-	return pickClaudeAccount(candidates, active, logins, last, "", now)
+func bestClaudeTarget(list claudeAccountList, options []claudeAccount, active map[string]int, logins map[string]bool, last string, now time.Time) string {
+	list.Accounts, list.Scheduling.Preferred = options, ""
+	return pickClaudeAccount(list, active, logins, last, "", now)
 }
 
 // claudeHandoffState decides what the session shows at a quota limit. It
@@ -199,7 +192,8 @@ func claudeHandoffState(list claudeAccountList, record *mobileRecord, now time.T
 	if source == nil || record.AccountFailure != "rate_limit" || record.Switch != nil && record.Switch.Phase != "completed" {
 		return view
 	}
-	view.Window, view.ResetsAt = source.exhaustedWindow(now)
+	quota := source.quotaState(now)
+	view.Window, view.ResetsAt = quota.window, quota.reset
 	if view.Window == "" {
 		return view // an unconfirmed limit (model-specific, overload, unknown) is no exhaustion
 	}
@@ -207,18 +201,13 @@ func claudeHandoffState(list claudeAccountList, record *mobileRecord, now time.T
 		view.Waiting, view.WaitUntil, view.WaitLabel = "source", view.ResetsAt, source.Label
 		return view
 	}
-	if policy == "allow" && len(automaticSwitchTargets(list, record, record.implicitConsent(list), now)) > 0 {
-		if record.HandoffRefusal != "" {
-			view.Waiting, view.Refusal = "refused", record.HandoffRefusal
-		}
-		return view // the monitor continues it on another account
-	}
-	if suggested := automaticSwitchTargets(list, record, true, now); len(suggested) > 0 {
-		pick := bestClaudeTarget(list, suggested, nil, nil, "", now)
-		for i := range suggested {
-			if suggested[i].ID == pick {
-				view.Question = &suggested[i]
+	if suggested := source.groupTargets(list.Accounts, now); len(suggested) > 0 {
+		if policy == "allow" && (source.HandoffGroup != "" || record.implicitConsent(list)) {
+			if record.HandoffRefusal != "" {
+				view.Waiting, view.Refusal = "refused", record.HandoffRefusal
 			}
+		} else if a := list.find(bestClaudeTarget(list, suggested, nil, nil, "", now)); a != nil {
+			view.Question = &claudeSwitchOption{a.ID, a.Label}
 		}
 		return view
 	}
@@ -228,7 +217,7 @@ func claudeHandoffState(list claudeAccountList, record *mobileRecord, now time.T
 		if a.ID == source.ID || !a.Enabled || a.Status != "ready" || a.HandoffGroup != source.HandoffGroup {
 			continue
 		}
-		if _, reset := a.exhaustedWindow(now); reset > 0 && (view.WaitUntil == 0 || reset < view.WaitUntil) {
+		if reset := a.quotaState(now).reset; reset > 0 && (view.WaitUntil == 0 || reset < view.WaitUntil) {
 			view.WaitUntil, view.WaitLabel = reset, a.Label
 		}
 	}
@@ -430,7 +419,8 @@ func (s *Server) answerClaudeQuestion(ctx context.Context, id string, input clau
 	}
 	// Only an open question takes an answer: once it was answered on one
 	// device, the other device's answer changes nothing.
-	state := claudeHandoffState(list, record, time.Now())
+	now := time.Now()
+	state := claudeHandoffState(list, record, now)
 	if state.Question == nil {
 		return errClaudeSwitchAnswered
 	}
@@ -441,7 +431,8 @@ func (s *Server) answerClaudeQuestion(ctx context.Context, id string, input clau
 	// A yes about two accounts without a group is the yes for all of them; a
 	// yes within an explicit group, or towards one, is not.
 	target := list.find(input.Target)
-	ungrouped := claudeSwitchSource(list, record).HandoffGroup == "" && target != nil && target.HandoffGroup == ""
+	source := claudeSwitchSource(list, record)
+	ungrouped := source.HandoffGroup == "" && target != nil && target.HandoffGroup == ""
 	if standing != "" {
 		s.claudeAccounts.mu.Lock()
 		list, err = s.loadClaudeAccounts()
@@ -469,7 +460,7 @@ func (s *Server) answerClaudeQuestion(ctx context.Context, id string, input clau
 		return s.switchClaudeAccount(ctx, id, input, false)
 	case "wait_once", "wait_always":
 		return s.changeClaudeSession(ctx, id, func(record *mobileRecord) error {
-			record.HandoffWait = state.ResetsAt
+			record.HandoffWait = source.quotaState(now).until
 			record.followStandingAnswer(standing)
 			return nil
 		})
@@ -525,8 +516,7 @@ func (s *Server) undoClaudeSwitch(ctx context.Context, id string, input claudeSw
 	}
 	// The wait travels with the switch and is set where its preparation
 	// commits, so a retried or interrupted undo still waits.
-	_, reset := back.exhaustedWindow(time.Now())
-	input.Target, input.Continue, input.undo, input.wait = back.ID, false, true, reset
+	input.Target, input.Continue, input.undo, input.wait = back.ID, false, true, back.quotaState(time.Now()).until
 	return s.switchClaudeAccount(ctx, id, input, false)
 }
 
@@ -591,14 +581,14 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 		// A turn that ended on a confirmed quota limit has nothing left to
 		// lose: the source is stopped without asking. Any other failure
 		// (overload, server error) is not, and asks like a working source.
-		window, reset := source.exhaustedWindow(now)
-		limited := record.AccountFailure == "rate_limit" && window != ""
+		quota := source.quotaState(now)
+		limited := record.AccountFailure == "rate_limit" && quota.window != ""
 		target := list.find(input.Target)
 		if automatic {
 			if record.switchPolicy(list) != "allow" || record.AccountFailure != "rate_limit" {
 				return errors.New("当前会话需要手动确认切换")
 			}
-			if window == "" && !input.wake {
+			if quota.window == "" && !input.wake {
 				return errors.New("尚未确认订阅额度耗尽，保留原账号")
 			}
 			eligible := input.wake && input.Target == source.ID
@@ -636,8 +626,8 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 		force := input.Force || automatic || limited
 		sw := &claudeAccountSwitch{ID: input.RequestID, Phase: "preparing", Source: claudeExecution{record.CLIID, record.Account, record.GuestConfig}, Target: selection, TargetLabel: target.Label, TargetID: uuid.NewString(), Connection: record.Connection,
 			Continue: !input.undo && (input.Continue || force), Force: force, SourceLabel: source.Label, Automatic: automatic, At: now.Unix(), Wait: input.wait}
-		if limited && window != "" {
-			sw.Reason, sw.ResetsAt = window, reset
+		if limited {
+			sw.Reason, sw.ResetsAt = quota.window, quota.reset
 		} else if input.wake {
 			sw.Reason = "reset"
 		}
@@ -1021,7 +1011,7 @@ func (s *Server) maybeSwitchClaudeAccount(ctx context.Context, id string, monito
 	// Whatever the rule, the session must know whether its account is really
 	// used up: one bounded quota refresh while the limit is unconfirmed. The
 	// CLI owns this query and its tokens; no model prompt is generated.
-	if window, _ := source.exhaustedWindow(now); window == "" && time.Since(monitor.lastUsageCheck) >= claudeUsageInterval {
+	if source.quotaState(now).window == "" && time.Since(monitor.lastUsageCheck) >= claudeUsageInterval {
 		monitor.lastUsageCheck = time.Now()
 		_ = s.refreshClaudeUsage(ctx, claudeAccountInput{Action: "refresh", ID: record.Account.ID})
 		s.claudeAccounts.mu.Lock()
@@ -1060,8 +1050,7 @@ func (s *Server) maybeSwitchClaudeAccount(ctx context.Context, id string, monito
 func claudeAttemptKey(list claudeAccountList, record *mobileRecord, target string, wake bool, now time.Time) string {
 	key := []string{record.CLIID, record.Connection, record.AccountFailure, record.switchPolicy(list), strconv.FormatBool(record.implicitConsent(list)), target, strconv.FormatBool(wake)}
 	for _, a := range list.Accounts {
-		window, _ := a.exhaustedWindow(now)
-		key = append(key, a.ID, a.Status, strconv.FormatBool(a.Enabled), a.HandoffGroup, a.Email, window)
+		key = append(key, a.ID, a.Status, strconv.FormatBool(a.Enabled), a.HandoffGroup, a.Email, a.quotaState(now).window)
 	}
 	return strings.Join(key, "\x00")
 }
@@ -1120,7 +1109,7 @@ func claudeAutomaticStep(list claudeAccountList, record *mobileRecord, active ma
 	if source == nil || record.switchPolicy(list) != "allow" || record.AccountFailure != "rate_limit" || now.Unix() < record.HandoffWait {
 		return "", false, record.WaitingReset
 	}
-	window, _ := source.exhaustedWindow(now)
+	window := source.quotaState(now).window
 	options := automaticSwitchTargets(list, record, record.implicitConsent(list), now)
 	switch {
 	case window != "" && len(options) > 0:

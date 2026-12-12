@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -47,7 +48,16 @@ func TestEntryStalledClientKeepsItsTerminal(t *testing.T) {
 			previousLimit := entryKeptLimit
 			entryKeptLimit = c.limit
 			t.Cleanup(func() { entryKeptLimit = previousLimit })
-			f := newEntryFixture(t, true)
+			// Both TCP buffers together must fill before the SSH window.
+			f := newEntryFixture(t, true, func(server *http.Server) {
+				server.ConnState = func(conn net.Conn, state http.ConnState) {
+					if state == http.StateHijacked {
+						if err := conn.(*net.TCPConn).SetWriteBuffer(16 << 10); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+			})
 			f.on()
 			t.Cleanup(func() {
 				for _, session := range f.s.terminals.keptSessions() {
@@ -61,10 +71,8 @@ func TestEntryStalledClientKeepsItsTerminal(t *testing.T) {
 			f.s.entry.registry.mu.Unlock()
 			var pause *entryPausable
 			client, err := f.dialThrough(f.device, func(ws *controlwire.Conn, conn net.Conn) net.Conn {
-				// A small receive buffer, so that the way to the client fills
-				// before the client's ssh window does.
-				if tcp, ok := ws.NetConn().(*net.TCPConn); ok {
-					_ = tcp.SetReadBuffer(16 << 10)
+				if err := ws.NetConn().(*net.TCPConn).SetReadBuffer(16 << 10); err != nil {
+					t.Fatal(err)
 				}
 				pause = &entryPausable{Conn: conn}
 				return pause

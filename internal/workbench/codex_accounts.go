@@ -75,11 +75,10 @@ type codexAccountList struct {
 type codexSelection struct{ ID, GuestID, Subject string }
 
 type codexAccountManager struct {
-	mu             sync.Mutex
-	probe          func(context.Context, string) (codexGuestSnapshot, error)
-	usageProbe     func(context.Context, string, string) (codexGuestSnapshot, error)
-	lastPick       string
-	recent         map[string]claudeProjectPick
+	mu         sync.Mutex
+	probe      func(context.Context, string) (codexGuestSnapshot, error)
+	usageProbe func(context.Context, string, string) (codexGuestSnapshot, error)
+	projectSelections
 	refreshing     map[string]*claudeRefresh
 	attempted      map[string]time.Time
 	usageActive    map[string]*claudeUsageCall
@@ -571,24 +570,5 @@ func (s *Server) noteCodexSelection(id, workspace string) {
 	m := &s.codexAccounts
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.lastPick = id
-	if workspace == "" {
-		return
-	}
-	if m.recent == nil {
-		m.recent = make(map[string]claudeProjectPick)
-	}
-	now := time.Now()
-	var oldest string
-	for path, pick := range m.recent {
-		if now.Sub(pick.at) >= claudeProjectAffinity {
-			delete(m.recent, path)
-		} else if oldest == "" || pick.at.Before(m.recent[oldest].at) {
-			oldest = path
-		}
-	}
-	m.recent[workspace] = claudeProjectPick{id: id, at: now}
-	if len(m.recent) > 64 {
-		delete(m.recent, oldest)
-	}
+	m.note(id, workspace)
 }

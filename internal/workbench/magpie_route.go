@@ -54,17 +54,41 @@ func (s *Server) magpieRoutes(ctx context.Context, workspace string, commands ma
 	return result, err
 }
 
-func (s *Server) magpieNewLaunch(agent, command, workspace string) (bool, error) {
-	args, direct := magpieCommandArgs(agent, command)
-	if !direct {
-		return false, nil
-	}
+func (s *Server) magpieLaunchArgs(agent, command string) ([]string, bool) {
 	s.mu.Lock()
 	update := s.guestUpdateRequired
 	s.mu.Unlock()
 	if update {
-		return false, nil // existing component gate still owns managed launches
+		return nil, false // existing component gate still owns managed launches
 	}
+	return magpieCommandArgs(agent, command)
+}
+
+// Terminal creation holds s.op. Ask createTerminal to install outside the
+// lock only if this launch will actually query the guest.
+func (s *Server) magpieTerminalLaunch(agent, command, workspace, requested string) (bool, error) {
+	if requested != "" && requested != "auto" || !s.magpieNativeAutoEligible(agent) {
+		return false, nil
+	}
+	args, direct := s.magpieLaunchArgs(agent, command)
+	if !direct {
+		return false, nil
+	}
+	if !s.agentRuntimeInstalled() {
+		return false, errEnsureAgentRuntimeNeeded
+	}
+	return s.magpieLaunchRoute(agent, workspace, args)
+}
+
+func (s *Server) magpieNewLaunch(agent, command, workspace string) (bool, error) {
+	args, direct := s.magpieLaunchArgs(agent, command)
+	if !direct {
+		return false, nil
+	}
+	return s.magpieLaunchRoute(agent, workspace, args)
+}
+
+func (s *Server) magpieLaunchRoute(agent, workspace string, args []string) (bool, error) {
 	result, err := s.magpieRoutes(s.lifetimeContext(), workspace, map[string][]string{agent: args}, "status", "")
 	if err != nil {
 		return false, err

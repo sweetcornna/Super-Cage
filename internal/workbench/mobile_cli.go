@@ -114,22 +114,23 @@ func (s *Server) prepareMobileLaunch(record *mobileRecord) (claudeSelection, str
 		launcher = configured
 		// A legacy resume must verify the account it used before the
 		// launcher field was introduced; never assign it a new identity.
-		if !record.Resume && selection == (claudeSelection{}) {
-			var err error
-			selection, err = s.selectTerminalClaudeAccount(launcher, "", false, record.Workspace)
-			if err != nil {
-				return selection, "", empty, err
-			}
-			// An existing default subscription can use the same guest-side subject
-			// check as a registered account, without enrolling it in scheduling.
-			native := false
-			if launcher == "claude" && selection.ID == "" && !update && s.magpieNativeAutoEligible("claude") {
-				native, err = s.magpieNewLaunch("claude", launcher, record.Workspace)
+		if !record.Resume && selection == (claudeSelection{}) && launcher == "claude" {
+			if !update && s.magpieNativeAutoEligible("claude") {
+				native, err := s.magpieNewLaunch("claude", launcher, record.Workspace)
 				if err != nil {
 					return selection, "", empty, err
 				}
+				if native {
+					return selection, launcher, s.mobileRunner([]string{launcher}), nil
+				}
 			}
-			if launcher == "claude" && selection.ID == "" && !update && !native {
+			var err error
+			selection, err = s.selectClaudeAccount("", false, record.Workspace)
+			if err != nil {
+				return selection, "", empty, err
+			}
+			// Verify the existing default subscription without enrolling it.
+			if selection.ID == "" && !update {
 				if epoch, ok := s.account.access(); ok {
 					if status, _, err := s.inspectClaudeDefault(epoch, true); err == nil && status.subject() != "" {
 						selection = claudeSelection{GuestID: "default", Subject: status.subject()}

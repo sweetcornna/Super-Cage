@@ -64,6 +64,16 @@ func TestEntryAliasFollowsIncludesLikeSSH(t *testing.T) {
 			if err := os.WriteFile(paths.userConfig(), []byte(include+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// Older ssh versions treat %u literally. Check the owner's
+			// actual target before Super Cage writes any files.
+			var target string
+			if c.file != "" && !strings.HasPrefix(c.want, "super-cage-") {
+				before, stderr, code := sshGWith(t, "/usr/bin/ssh", paths.userConfig(), "cage-lab1")
+				target = before["hostname"]
+				if code != 0 || target != "owner-target.example.org" && target != "cage-lab1" {
+					t.Fatalf("original ssh -G: %d %q %q", code, stderr, target)
+				}
+			}
 			alias, err := entryWriteClient(paths, defaultLocalVMID, "lab1", entryTestHostKey(t))
 			if err != nil {
 				t.Fatal(err)
@@ -71,9 +81,7 @@ func TestEntryAliasFollowsIncludesLikeSSH(t *testing.T) {
 			if alias != c.want {
 				t.Fatalf("alias %q, want %q", alias, c.want)
 			}
-			if c.file == "" || strings.HasPrefix(c.want, "super-cage-") {
-				// Nothing to compare: ssh (here with an environment of its own)
-				// may not see the owner's file either.
+			if target == "" {
 				return
 			}
 			// ssh agrees: with Super Cage's Include first, the owner's host
@@ -84,7 +92,7 @@ func TestEntryAliasFollowsIncludesLikeSSH(t *testing.T) {
 			}
 			theirs, stderr, code := sshGWith(t, "/usr/bin/ssh", owner, "cage-lab1")
 			ours, _, code2 := sshGWith(t, "/usr/bin/ssh", owner, alias)
-			if code != 0 || code2 != 0 || theirs["hostname"] != "owner-target.example.org" || !strings.Contains(ours["proxycommand"], "entry proxy default") {
+			if code != 0 || code2 != 0 || theirs["hostname"] != target || !strings.Contains(ours["proxycommand"], "entry proxy default") {
 				t.Fatalf("ssh -G: %d %q %v / %d %v", code, stderr, theirs["hostname"], code2, ours["proxycommand"])
 			}
 		})

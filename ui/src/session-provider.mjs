@@ -97,7 +97,8 @@ export function mixedSessionRows(tabs, sessions, saved, manualOrder, baseline) {
       sessionRunningElsewhere: false,
       sessionClaudeDesktop: false,
       sessionOwner: session ? sessionOwner(session) : "desktop",
-      sessionAction: session ? codexSessionAction(session, tabs).action : "focus",
+      sessionAction: session && row.historySession ? codexSessionAction(session).action : "focus",
+      ...(session?.codexAccountLabel && { claudeLabel: "Codex · " + session.codexAccountLabel }),
     };
   });
 }

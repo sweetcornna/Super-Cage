@@ -18,7 +18,7 @@ const rows = (answer) => (answer.sessions || []).map((session) =>
 // with an error carrying .status for an HTTP failure.
 export function createSessionList({ request, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
   interval = LIST_INTERVAL_MS, providers = SESSION_PROVIDERS } = {}) {
-  let snapshot = idle;
+  let snapshot = idle, confirmed = idle;
   const listeners = new Set();
   let poll = initialPoll();
   let running = false, controller = null, timer = null, lastStart = -Infinity, generation = 0;
@@ -72,7 +72,11 @@ export function createSessionList({ request, now = () => Date.now(), setTimer = 
         capabilities: sameValue(capabilities, snapshot.capabilities) ? snapshot.capabilities : capabilities,
         held: Boolean(answer.revision),
       });
-    } else if (outcome.status === 204 && snapshot.loading) publish({ loading: false });
+      confirmed = snapshot;
+    } else if (outcome.status === 204 && (snapshot.loading || poll.failures)) {
+      // The revision still describes the last answer, even after a temporary error.
+      publish(confirmed);
+    }
     const next = afterOutcome(poll, outcome, { started, ended: now(), wait, interval });
     poll = next.poll;
     schedule(next.delay);

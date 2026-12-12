@@ -123,6 +123,7 @@ try {
     return handle(route,path,route.request().postDataJSON());
   });
   await phone.goto(base+"/mobile.html");
+  await phone.getByRole("button",{name:"展开侧栏",exact:true}).click();
   await phone.getByRole("dialog",{name:"工作区侧栏"}).getByRole("button",{name:"设置",exact:true}).click();
   await phone.getByRole("button",{name:"已归档会话",exact:true}).click();
   await checkbox(phone,projectName(alpha)).check();

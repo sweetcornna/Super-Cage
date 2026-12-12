@@ -1,3 +1,5 @@
+import { rankOf } from "./session-order.mjs";
+
 export function readLocal(key, fallback) {
   try {
     return JSON.parse(localStorage.getItem(key)) ?? fallback;
@@ -7,15 +9,12 @@ export function readLocal(key, fallback) {
 }
 
 export function orderedTabs(tabs, saved) {
-  const order = saved.order || [];
+  const index = rankOf(saved.order || []);
   return [...tabs].sort((a, b) => {
     const pinned =
       Number(Boolean(saved[b.id]?.pinned)) -
       Number(Boolean(saved[a.id]?.pinned));
-    if (pinned) return pinned;
-    const index = (id) =>
-      order.includes(id) ? order.indexOf(id) : order.length;
-    return index(a.id) - index(b.id);
+    return pinned || index(a.id) - index(b.id);
   });
 }
 

@@ -174,9 +174,9 @@ def update_tools(turn, role, content):
 
 
 def transcript(path):
-    turns, seen, workspace, title = [], set(), "", ""
+    turns, seen, workspace, title, shortened = [], set(), "", "", False
     if not path or not path.is_file() or path.is_symlink():
-        return turns, workspace, title, seen
+        return turns, workspace, title, seen, shortened
     with path.open() as stream:
         for line in stream:
             if len(line) > 4 * 1024 * 1024:
@@ -209,13 +209,15 @@ def transcript(path):
                     seen.add(key)
                 elif row.get("isCompactSummary") or (row.get("isMeta") and not text.lstrip().startswith("<task-notification>")):
                     continue
-                turns.append({"id": key, "prompt": clip_text(text, PROMPT_LIMIT), "prompt_truncated": len(text.encode()) > PROMPT_LIMIT, "text": "", "status": "completed"})
-                turns = turns[-256:]
+                prompt = clip_text(text, PROMPT_LIMIT)
+                turns.append({"id": key, "prompt": prompt, "prompt_truncated": prompt != text, "text": "", "status": "completed"})
+                shortened = shortened or len(turns) > 256 or prompt != text
+                del turns[:-256]
             elif row.get("type") == "assistant" and turns:
                 turn = turns[-1]
                 value = turn["text"] + ("\n\n" if turn["text"] else "") + text
                 turn["text"], turn["truncated"] = clip_text(value, REPLY_LIMIT), len(value.encode()) > REPLY_LIMIT
-    return turns, workspace, title, seen
+    return turns, workspace, title, seen, shortened
 
 
 def connection_for(session_id, config):
@@ -235,7 +237,7 @@ def view(config, session_id, path=None):
         frozen = Path(state["resume_transcript"])
         if frozen.parent.parent == ROOT.parent / "cli-account-switches" and frozen.name == "history.jsonl":
             path = frozen
-    turns, workspace, title, received = transcript(path)
+    turns, workspace, title, received, shortened = transcript(path)
     has_history = bool(turns)
     if connection and any(sent["id"] in received for sent in state.get("sent", [])):
         with state_file(connection) as latest:
@@ -265,10 +267,15 @@ def view(config, session_id, path=None):
         if running and approvals:
             turns[-1]["status"] = "running"
             turns[-1]["approval"] = {key: value for key, value in approvals[0].items() if key != "relay_id"}
-    shortened = any(turn.get("prompt_truncated") for turn in turns)
-    while len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False).encode()) > HISTORY_LIMIT:
-        turns.pop(0)
+    if len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False).encode()) > HISTORY_LIMIT:
         shortened = True
+        remaining = HISTORY_LIMIT
+        for kept, turn in enumerate(reversed(turns)):
+            # List brackets and ", " separators cost two bytes per turn.
+            remaining -= len(json.dumps(turn, ensure_ascii=False).encode()) + 2
+            if remaining < 0:
+                del turns[:-max(kept, 1)]
+                break
     modified = max(path.stat().st_mtime if path else 0, float(state.get("updated_at", 0)))
     notice = state.get("native_ccs_notice", "")
     if state.get("blocked"):

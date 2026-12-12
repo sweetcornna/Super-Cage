@@ -42,7 +42,7 @@ export function TabIcon({ kind, favicon, agent, provider = "claude", agentId = "
     return <AgentIcon agentId={agentId} glyph={glyph} accentColor={accentColor} accountNumber={accountNumber} size={Math.max(18, size)} />;
   }
   if (kind === "terminal" && agent) return <ProviderMark provider={provider} accountNumber={accountNumber} size={size} />;
-  if (kind === "terminal") return <TerminalSquare size={16} />;
+  if (kind === "terminal") return <TerminalSquare size={size} />;
   if (kind === "editor") return <FileCode2 size={size} />;
   if (kind === "browser-settings") return <Settings size={size} />;
   if (typeof favicon === "string" && favicon.length <= 8192 &&
@@ -128,11 +128,17 @@ export function WorkspaceTabs({
   const tabWidth = (id) =>
     id === active ? activeWidth : Math.min(220, otherWidth);
   const scrolls = minTab > 0 && tabs.length * (minTab + gap) - gap > width;
-  const matchingTabs = tabs.filter((tab) =>
-    `${tabName(tab, saved)} ${tab.url || ""}`
-      .toLowerCase()
-      .includes(query.toLowerCase()),
-  );
+  const tabIcon = (tab, size) => {
+    const spec = tab.agent_id && agentsById?.get?.(tab.agent_id)?.spec;
+    return <TabIcon kind={tab.isT3Code ? "t3code" : tab.isMagpie ? "magpie" : tab.kind} favicon={tab.favicon} size={size}
+      agentId={tab.agent_id || (tab.terminalKind === "herdr" || tab.herdr_imported ? "herdr" : tab.terminalKind === "magpie-tui" ? "magpie" : "")}
+      glyph={tab.agentGlyph || spec?.glyph} accentColor={tab.agentAccentColor || spec?.accent_color}
+      agent={["claude", "claude-login", "codex", "codex-login", "agent", "agent-login"].includes(tab.terminalKind) || Boolean(tab.cli_session_id || tab.claude_account_id || tab.agent_id)}
+      provider={terminalProvider(tab)} accountNumber={tab.claudeAccountNumber} />;
+  };
+  const search = allOpen && query.toLowerCase();
+  const matchingTabs = search ? tabs.filter(tab =>
+    `${tabName(tab, saved)} ${tab.url || ""}`.toLowerCase().includes(search)) : tabs;
   const firstFocusable = tabs.findIndex(tab => tab.historySession
     ? !busy && openingSession !== tab.cli_session_id && !tab.sessionRunningElsewhere
     : ready || tab.kind === "terminal");
@@ -271,7 +277,9 @@ export function WorkspaceTabs({
       ?.querySelector('[aria-selected="true"]')
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [active, horizontal, scrolls, tabs.length]);
+  const at = menu ? tabs.findIndex(tab => tab.id === menu.tab.id) : -1;
   useEffect(() => {
+    if (menu && at < 0) setMenu(null);
     if (!menu && !allOpen) return;
     const dismiss = (event) => {
       if (event.key === "Escape") {
@@ -291,9 +299,8 @@ export function WorkspaceTabs({
       document.removeEventListener("keydown", dismiss);
       document.removeEventListener("click", outside, true);
     };
-  }, [menu, allOpen]);
-  const at = menu?.order ? tabs.findIndex((tab) => tab.id === menu.tab.id) : -1;
-  const actions = menu && (
+  }, [menu, at, allOpen]);
+  const actions = at >= 0 && (
     <div className="menu workspace-tab-menu"
       style={{ top: menu.top, left: menu.left }}
       role="menu" aria-label={menu.order ? "调整顺序" : "标签操作"}>
@@ -478,12 +485,7 @@ export function WorkspaceTabs({
                   if (target && !tabs[target.at].historySession) onSelect(tabs[target.at].id, false);
                 }}
               >
-                <TabIcon kind={tab.isT3Code ? "t3code" : tab.isMagpie ? "magpie" : tab.kind} favicon={tab.favicon} size={15}
-                  agentId={tab.agent_id || (tab.terminalKind === "herdr" || tab.herdr_imported ? "herdr" : tab.terminalKind === "magpie-tui" ? "magpie" : "")}
-                  glyph={tab.agentGlyph || (tab.agent_id ? agentsById?.get?.(tab.agent_id)?.spec?.glyph : "") || ""}
-                  accentColor={tab.agentAccentColor || (tab.agent_id ? agentsById?.get?.(tab.agent_id)?.spec?.accent_color : "") || ""}
-                  agent={tab.terminalKind === "claude" || tab.terminalKind === "claude-login" || tab.terminalKind === "codex" || tab.terminalKind === "codex-login" || tab.terminalKind === "agent" || tab.terminalKind === "agent-login" || Boolean(tab.cli_session_id) || Boolean(tab.claude_account_id) || Boolean(tab.agent_id)}
-                  provider={terminalProvider(tab)} accountNumber={tab.claudeAccountNumber} />
+                {tabIcon(tab, 15)}
                 {/* A phone or external row names its owner instead; the account is in the label and tooltip.
                     In the sidebar the title and the chip share one line: a chip that does not fit whole is not shown (cli-sessions.css). */}
                 {chip && !horizontal && !vertical
@@ -570,12 +572,7 @@ export function WorkspaceTabs({
                         onSelect(tab.id);
                       }}
                     >
-                      <TabIcon kind={tab.isT3Code ? "t3code" : tab.isMagpie ? "magpie" : tab.kind} favicon={tab.favicon}
-                        agentId={tab.agent_id || (tab.terminalKind === "herdr" || tab.herdr_imported ? "herdr" : tab.terminalKind === "magpie-tui" ? "magpie" : "")}
-                        glyph={tab.agentGlyph || (tab.agent_id ? agentsById?.get?.(tab.agent_id)?.spec?.glyph : "") || ""}
-                        accentColor={tab.agentAccentColor || (tab.agent_id ? agentsById?.get?.(tab.agent_id)?.spec?.accent_color : "") || ""}
-                        agent={tab.terminalKind === "claude" || tab.terminalKind === "claude-login" || tab.terminalKind === "codex" || tab.terminalKind === "codex-login" || tab.terminalKind === "agent" || tab.terminalKind === "agent-login" || Boolean(tab.cli_session_id) || Boolean(tab.claude_account_id) || Boolean(tab.agent_id)}
-                        provider={terminalProvider(tab)} accountNumber={tab.claudeAccountNumber} />
+                      {tabIcon(tab)}
                       <span>{tabName(tab, saved)}</span>
                       {tab.id === active && (
                         <span className="current-tab-marker">当前</span>
@@ -588,7 +585,7 @@ export function WorkspaceTabs({
           )}
         </div>
       )}
-      {menu &&
+      {actions &&
         createPortal(
           <>
             <div className="menu-dismiss" onClick={() => { if (performance.now() >= settle.current) setMenu(null); }} />

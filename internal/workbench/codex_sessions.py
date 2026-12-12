@@ -689,13 +689,13 @@ def transcript(path, thread):
     with path.open("rb") as stream:
         size = stream.seek(0, os.SEEK_END)
         start = max(0, size - TAIL_LIMIT)
-        stream.seek(start)
-        data = stream.read(size - start)
-    if start:
-        # The window starts inside a line; earlier turns are not shown.
-        cut = data.find(b"\n") + 1
-        data, start, truncated = (data[cut:] if cut else b""), start + cut, True
-    offset = start
+        stream.seek(max(0, start - 1))
+        if start:
+            # Include the preceding newline when the first row fits exactly.
+            stream.readline(TAIL_LIMIT + 1)
+            truncated = True
+        offset = stream.tell()
+        data = stream.read(size - offset)
     for raw in data.split(b"\n"):
         position = offset
         offset += len(raw) + 1
@@ -740,8 +740,7 @@ def transcript(path, thread):
                 continue
             turns.append({"id": turn_id(thread, position), "prompt": clip(text, PROMPT_LIMIT), "text": "", "status": "completed",
                           "_offset": position, "_sources": {source}, "_key": prompt_key(text)})
-            if len(text.encode()) > PROMPT_LIMIT:
-                turns[-1]["prompt_truncated"] = True
+            truncated = truncated or len(turns) > 256 or turns[-1]["prompt"] != text
             del turns[:-256]
             continue
         if not turns or kind != "response_item":
@@ -907,19 +906,22 @@ def view(request):
         elif thread and path is None:
             notice = "未找到这段 Codex 会话的历史，可能已在电脑上删除。"
         owner = "phone" if ours else "desktop" if desktop else "external" if tui else ""
-        for turn in turns:
+        remaining = HISTORY_LIMIT
+        for kept, turn in enumerate(reversed(turns)):
             for key in ("_offset", "_sources", "_key", "_done"):
                 turn.pop(key, None)
-        shortened = truncated or any(turn.pop("prompt_truncated", False) for turn in turns)
-        while len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False).encode()) > HISTORY_LIMIT:
-            turns.pop(0)
-            shortened = True
+            # List brackets and ", " separators cost two bytes per turn.
+            remaining -= len(json.dumps(turn, ensure_ascii=False).encode()) + 2
+            if kept and remaining < 0:
+                del turns[:-kept]
+                truncated = True
+                break
         updated = max(path.stat().st_mtime if path else 0, float(run.get("finished_at") or run.get("started_at") or 0))
         result = {"thread_id": thread, "account": account, "connection": connection,
                   "workspace": cwd or (meta or {}).get("cwd") or state.get("cwd", "") or (lease or {}).get("cwd", ""),
                   "title": (meta or {}).get("title") or (turns[0]["prompt"].strip()[:40] if turns else ""),
                   "updated_at": updated, "turns": turns, "running": owner != "", "active": bool(ours or (tui or desktop) and pending),
-                  "can_send": readable and owner == "" and not (thread and path is None), "history_truncated": shortened,
+                  "can_send": readable and owner == "" and not (thread and path is None), "history_truncated": truncated,
                   "connection_notice": notice, "account_refused": not ours and run.get("exit_code") == ACCOUNT_REFUSED,
                   "owner": owner, "lease": (lease or {}).get("id", ""), "history_compressed": compressed,
                   "history_found": readable and bool(compressed or meta and meta["id"] == thread)}

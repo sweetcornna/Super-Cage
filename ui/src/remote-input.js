@@ -1,3 +1,4 @@
+import { base64ToBytes } from "./base64.mjs";
 import { getKeycode, getKeysym } from "../.generated/novnc/core/input/util.js";
 import { api, writeClipboard, nativeAvailable, native } from "./api";
 import { caretPollDelay, caretPollFast, caretFreshFor } from "./caret-poll.mjs";
@@ -395,7 +396,7 @@ export function installRemoteInput(
         const result = await native("clipboardSyncWrite", { ...content, revision: expected });
         if (result?.superseded) { if (valid()) say("本机剪贴板已更新，请重新复制客机内容。"); return; }
       } else if (typeof content.png === "string") {
-        const bytes = Uint8Array.from(atob(content.png), character => character.charCodeAt(0));
+        const bytes = base64ToBytes(content.png);
         if (bytes.length > 20 * 1024 * 1024) return;
         await navigator.clipboard.write([new ClipboardItem({ "image/png": new Blob([bytes], { type: "image/png" }) })]);
       } else {

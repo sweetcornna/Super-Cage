@@ -657,14 +657,17 @@ func (s *Server) checkCodexUsage(parent context.Context, id, subject string, aut
 		probe = s.readCodexGuestUsage
 	}
 	reading, probeErr := probe(ctx, id, subject)
-	if epoch.Err() != nil {
-		return errClaudeAccessLost
+	if err = usageAccessError(epoch, parent); err != nil {
+		return err
 	}
-	if parent.Err() != nil {
-		return parent.Err()
+	if err = s.usageAvailability(); err != nil {
+		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err = usageAccessError(epoch, parent); err != nil {
+		return err
+	}
 	if list, err = s.loadCodexAccounts(); err != nil {
 		return err
 	}

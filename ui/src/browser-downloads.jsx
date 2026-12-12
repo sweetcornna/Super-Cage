@@ -380,7 +380,7 @@ export function BrowserDownloads({
                           : labels[item.state] || "状态待确认"}
                         {item.state === "downloading" &&
                           item.totalBytes > 0 &&
-                          ` · ${Math.min(100, Math.floor((item.receivedBytes / item.totalBytes) * 100))}%`}
+                          ` · ${Math.min(100, Math.floor(item.receivedBytes * 100 / item.totalBytes))}%`}
                       </span>
                       {item.path && (
                         <span className="download-path" title={item.path}>

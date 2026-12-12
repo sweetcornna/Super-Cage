@@ -1,6 +1,6 @@
 package termfilter
 
-import "strconv"
+import "bytes"
 
 // The allow-lists. A row is here because a real program sends it (the corpus
 // in testdata: vim, tmux, less, top, and stand-ins for Claude Code and the
@@ -119,7 +119,7 @@ func (f *Filter) allowCSI(body []byte, final byte) bool {
 		case 's', 'u': // save and restore the cursor
 			return len(params) == 0
 		case 'T': // scroll down; five parameters start mouse highlight tracking
-			return count(params, ';') == 0
+			return bytes.IndexByte(params, ';') < 0
 		case 'J': // erase in display; the scrollback (3) unless it is kept
 			return firstParam(params) != 3 || !f.opts.KeepScrollback
 		case 'g': // tab clear
@@ -141,7 +141,7 @@ func (f *Filter) allowCSI(body []byte, final byte) bool {
 		switch final {
 		case 'q': // cursor style
 			n := firstParam(params)
-			if n < 0 || n > 6 || count(params, ';') != 0 {
+			if n < 0 || n > 6 || bytes.IndexByte(params, ';') >= 0 {
 				return false
 			}
 			f.left.cursorStyle = true
@@ -158,7 +158,7 @@ func (f *Filter) allowCSI(body []byte, final byte) bool {
 			return true
 		}
 	case marker == 0 && in == '"' && final == 'q': // character protection
-		return count(params, ';') == 0
+		return bytes.IndexByte(params, ';') < 0
 	case marker == 0 && in == '\'' && (final == '}' || final == '~'): // insert and delete columns
 		return true
 	case (marker == 0 || marker == '?') && in == '$' && final == 'p': // DECRQM
@@ -172,9 +172,6 @@ func (f *Filter) allowCSI(body []byte, final byte) bool {
 // privateModes passes DECSET and DECRST for the allowed modes. Mode 1004 is
 // taken out and remembered; a sequence with any other mode is dropped.
 func (f *Filter) privateModes(params []byte, final byte) bool {
-	if len(params) == 0 {
-		return false
-	}
 	focus, blink, paste := false, false, false
 	ok := everyParam(params, func(n int) bool {
 		switch n {
@@ -200,9 +197,9 @@ func (f *Filter) privateModes(params []byte, final byte) bool {
 	}
 	f.focus.Store(final == 'h')
 	// Rebuild "ESC [ ? modes final" without 1004.
-	kept := make([]byte, 0, len(params))
-	for _, field := range splitParams(params) {
-		if string(trimZeros(field)) == "1004" {
+	kept := params[:0] // Compact in place, always behind the next field.
+	for field := range bytes.SplitSeq(params, []byte(";")) {
+		if atoi(field) == 1004 {
 			continue
 		}
 		if len(kept) > 0 {
@@ -214,13 +211,7 @@ func (f *Filter) privateModes(params []byte, final byte) bool {
 		f.n = 0
 		return false
 	}
-	f.n = 0
-	f.push(0x1b)
-	f.push('[')
-	f.push('?')
-	for _, c := range kept {
-		f.push(c)
-	}
+	f.n = 3 + len(kept) // ESC [ ? followed by the remaining modes
 	f.push(final)
 	return true
 }
@@ -228,57 +219,21 @@ func (f *Filter) privateModes(params []byte, final byte) bool {
 // everyParam reports whether params is a non-empty list of numbers that all
 // satisfy ok.
 func everyParam(params []byte, ok func(int) bool) bool {
-	if len(params) == 0 {
-		return false
-	}
-	for _, field := range splitParams(params) {
+	for field := range bytes.SplitSeq(params, []byte(";")) {
 		if len(field) == 0 || len(field) > 5 {
 			return false
 		}
-		n, _ := strconv.Atoi(string(field))
-		if !ok(n) {
+		if !ok(atoi(field)) {
 			return false
 		}
 	}
 	return true
 }
 
-func splitParams(params []byte) [][]byte {
-	var fields [][]byte
-	start := 0
-	for i, c := range params {
-		if c == ';' {
-			fields = append(fields, params[start:i])
-			start = i + 1
-		}
-	}
-	return append(fields, params[start:])
-}
-
-func trimZeros(field []byte) []byte {
-	for len(field) > 1 && field[0] == '0' {
-		field = field[1:]
-	}
-	return field
-}
-
-func count(text []byte, c byte) int {
-	n := 0
-	for _, b := range text {
-		if b == c {
-			n++
-		}
-	}
-	return n
-}
-
 func firstParam(params []byte) int {
 	n := 0
-	for i, c := range params {
+	for _, c := range params {
 		if c < '0' || c > '9' {
-			if i == 0 {
-				return 0
-			}
 			break
 		}
 		n = n*10 + int(c-'0')

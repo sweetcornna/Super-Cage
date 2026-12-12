@@ -537,10 +537,7 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 		ensureErr := s.ensureAgentRuntime(ensureCtx)
 		ensureCancel()
 		if ensureErr != nil {
-			if input.Kind == "codex" || input.Kind == "codex-login" {
-				return nil, errors.New("无法在运行环境中准备 Herdr 辅助程序，请确认环境已启动")
-			}
-			return nil, errors.New("无法在运行环境中准备 Agent 辅助程序，请确认环境已启动")
+			break
 		}
 	}
 	return nil, errors.New("无法在运行环境中准备 Agent 辅助程序，请确认环境已启动")
@@ -1002,8 +999,8 @@ func (s *Server) selectTerminalClaudeAccount(command, requested string, login bo
 		}
 		return claudeSelection{}, nil
 	}
-	if !login && (requested == "" || requested == "auto") && s.magpieNativeAutoEligible("claude") {
-		if native, err := s.magpieNewLaunch("claude", command, workspace); native || err != nil {
+	if !login {
+		if native, err := s.magpieTerminalLaunch("claude", command, workspace, requested); native || err != nil {
 			return claudeSelection{}, err
 		}
 	}

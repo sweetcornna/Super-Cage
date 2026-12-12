@@ -36,11 +36,14 @@ const (
 //     see the pointer or the width, so tablets, and phones asking for the desktop
 //     site, get the desktop document and its page-side guard.
 func Choose(h http.Header) string {
-	switch cookie(h) {
-	case "phone", "phone-auto":
-		return Phone
-	case "desktop":
-		return Desktop
+	request := http.Request{Header: h}
+	for _, c := range request.CookiesNamed(Cookie) {
+		switch c.Value {
+		case Phone, "phone-auto":
+			return Phone
+		case Desktop:
+			return Desktop
+		}
 	}
 	if PhoneAgent(h) {
 		return Phone
@@ -79,17 +82,4 @@ func PhoneAgent(h http.Header) bool {
 		return strings.Contains(agent, "Mobile")
 	}
 	return strings.Contains(agent, "Mobi")
-}
-
-func cookie(h http.Header) string {
-	request := http.Request{Header: http.Header{"Cookie": h.Values("Cookie")}}
-	for _, c := range request.Cookies() {
-		if c.Name == Cookie {
-			switch c.Value {
-			case "phone", "phone-auto", "desktop":
-				return c.Value
-			}
-		}
-	}
-	return ""
 }

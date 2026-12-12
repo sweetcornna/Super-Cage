@@ -6,6 +6,7 @@
 //   POST /api/devices/invite/approve|reject, DELETE /api/devices/invite, DELETE /api/devices/{id}
 //   GET /api/client/devices, POST /api/client/devices/join, GET …/join?wait=25, POST …/{id}/open|close
 //   DELETE /api/client/devices               only when the list answered a problem (unreadable): moved aside
+import { calendarDate, pad, relativeDay, timeLabel } from "./local-time.mjs";
 import { MIN_SPACING_MS, backoffDelay } from "./session-poll.mjs";
 import { DEVICE_KEY, DEVICE_NAME_KEY } from "./mobile-cli/device-link.mjs";
 export { DEVICE_KEY, DEVICE_NAME_KEY };
@@ -46,8 +47,6 @@ export const hostName = (relay) => {
 
 // ── words ────────────────────────────────────────────────────────────────
 
-const pad = (n) => String(n).padStart(2, "0");
-const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 // An unset time arrives as the zero time of the host's language or nothing at all.
 export const validTime = (value) => {
   const ms = Date.parse(value);
@@ -58,14 +57,12 @@ export const validTime = (value) => {
 export function timeText(value, now = Date.now()) {
   const ms = validTime(value);
   if (!ms) return "";
-  const date = new Date(ms), today = new Date(now), age = now - ms;
+  const age = now - ms;
   if (age < 60000) return "刚刚";
   if (age < 3600000) return Math.floor(age / 60000) + " 分钟前";
-  if (sameDay(date, today) && age < 6 * 3600000) return Math.floor(age / 3600000) + " 小时前";
-  const clock = pad(date.getHours()) + ":" + pad(date.getMinutes());
-  if (sameDay(date, today)) return "今天 " + clock;
-  if (sameDay(date, new Date(now - 86400000))) return "昨天 " + clock;
-  return (date.getFullYear() === today.getFullYear() ? "" : date.getFullYear() + "年") + (date.getMonth() + 1) + "月" + date.getDate() + "日";
+  const day = relativeDay(ms, now);
+  if (day === "今天" && age < 6 * 3600000) return Math.floor(age / 3600000) + " 小时前";
+  return day ? day + " " + timeLabel(ms) : calendarDate(new Date(ms), now);
 }
 
 // A phone without a model name is a host that predates the report (design §3.5).
