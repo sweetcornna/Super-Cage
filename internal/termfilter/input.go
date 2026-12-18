@@ -1,6 +1,9 @@
 package termfilter
 
-import "math"
+import (
+	"bytes"
+	"math"
+)
 
 // The other direction: what a terminal application sends back. Besides the
 // owner's keys and pastes it sends mouse and focus reports, and answers to
@@ -59,9 +62,9 @@ func NextInput(data []byte) (n int, kind InputKind, reply Reply) {
 		return 0, InputKey, ReplyNone
 	}
 	if data[0] != 0x1b {
-		i := 1
-		for i < len(data) && data[i] != 0x1b {
-			i++
+		i := bytes.IndexByte(data, 0x1b)
+		if i < 0 {
+			i = len(data)
 		}
 		return i, InputKey, ReplyNone
 	}

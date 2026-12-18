@@ -184,7 +184,7 @@ func TestGuestRunnerSharesRedactionAndExitStatus(t *testing.T) {
 	t.Setenv("UV_CACHE_DIR", t.TempDir())
 	script := filepath.Join(t.TempDir(), "runner.py")
 	_ = os.WriteFile(script, []byte(GuestRunner()), 0600)
-	cmd := exec.Command("uv", "run", "--no-project", "python", script, "/bin/sh", "-c", `printf 'Cookie: one=first-secret; two=second-secret\nhttps://user:pass@example.com/secret\nsafe-line\n'; exit 7`)
+	cmd := exec.Command("uv", "run", "--no-project", "python", script, "/bin/sh", "-c", `printf 'Cookie: one=first-secret; two=second-secret\nhttps://user:pass@example.com/secret\nsafe-line\n'; printf '%24572s-----BEGIN PRIVATE KEY-----\nprivate-material\n-----END PRIVATE KEY-----\nrecovered\n' x; exit 7`)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if err == nil {
@@ -194,6 +194,9 @@ func TestGuestRunnerSharesRedactionAndExitStatus(t *testing.T) {
 	}
 	if strings.Contains(string(out), "first-secret") || strings.Contains(string(out), "second-secret") || strings.Contains(string(out), "example.com") {
 		t.Fatalf("guest leaked: %s", out)
+	}
+	if strings.Contains(string(out), "private-material") || !strings.Contains(string(out), "recovered") {
+		t.Fatalf("oversize key framing: %s", out)
 	}
 	if !strings.Contains(string(out), "safe-line") {
 		t.Fatalf("guest output missing: %s", out)
@@ -268,5 +271,68 @@ func TestCrossDayRotatesSmallActiveFile(t *testing.T) {
 	}
 	if len(files) != 2 || len(readEvents(t, s)) != 2 {
 		t.Fatal("small active file did not rotate across days")
+	}
+}
+
+func TestRedactEscapedValuesAndPrefixedHeaders(t *testing.T) {
+	for _, line := range []string{
+		`{"password":"before\"after secret","status":1}`,
+		`token='before\'after secret'`,
+		`password="before after secret`,
+		`debug Cookie: id=first; auth2=secret`,
+		`debug Authorization: Digest username="secret"`,
+	} {
+		if got := Redact(line); strings.Contains(got, "secret") {
+			t.Errorf("leak in %q", got)
+		}
+	}
+}
+
+func TestLegacyRetainedOnWriteFailure(t *testing.T) {
+	profile := t.TempDir()
+	s := New(profile)
+	path := filepath.Join(profile, "control.log")
+	if err := os.WriteFile(path, []byte("evidence\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.dir, "events.jsonl"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ImportLegacy(profile); err == nil {
+		t.Fatal("missing storage error")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("original lost: %v", err)
+	}
+}
+
+func TestRotationAtSameInstant(t *testing.T) {
+	s := New(t.TempDir())
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	s.fileBytes = 160
+	for i := range 4 {
+		if err := s.Record("info", "test", fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(readEvents(t, s)); n != 4 {
+		t.Fatalf("kept %d of 4 events", n)
+	}
+}
+
+func TestOversizeKeyMarkerAndUnicodeCutoff(t *testing.T) {
+	s := New(t.TempDir())
+	line := strings.Repeat("x", MaxMessage-5) + "-----BEGIN PRIVATE KEY-----\nprivate-material\n-----END PRIVATE KEY-----\nrecovered\n"
+	if err := s.Capture("test", "info", strings.NewReader(line)); err != nil {
+		t.Fatal(err)
+	}
+	prefix := strings.Repeat("x", MaxMessage-1)
+	if err := s.Record("info", "test", prefix+"错"); err != nil {
+		t.Fatal(err)
+	}
+	events := readEvents(t, s)
+	if len(events) != 3 || events[1].Message != "recovered" || events[2].Message != prefix+" [truncated]" {
+		t.Fatal("lost framing, leaked a key or split a character")
 	}
 }

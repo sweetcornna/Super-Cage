@@ -117,3 +117,20 @@ func TestFilterTracksBracketedPaste(t *testing.T) {
 		}
 	}
 }
+
+func TestPasteLimitIncludesHeldMarker(t *testing.T) {
+	r := InputReader{paste: true, pasted: pasteLimit - 1}
+	var pasted int
+	var got string
+	each := func(unit []byte, kind InputKind, _ Reply) {
+		got += string(unit)
+		if kind == InputPaste {
+			pasted += len(unit)
+		}
+	}
+	r.Read([]byte("a\x1b[20"), each)
+	r.Release(each)
+	if got != "a\x1b[20" || pasted != 1 || r.InPaste() {
+		t.Fatalf("got %q, paste=%d open=%v", got, pasted, r.InPaste())
+	}
+}

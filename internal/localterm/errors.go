@@ -12,7 +12,7 @@ func firstLine(output []byte, err error) string {
 		return err.Error()
 	}
 	if len(text) > 200 {
-		text = text[:200]
+		text = strings.ToValidUTF8(text[:200], "")
 	}
 	return text
 }

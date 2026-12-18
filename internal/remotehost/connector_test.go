@@ -614,3 +614,18 @@ function cage { [Console]::WriteLine($env:CLAUDE_CAGE_CONFIG); [Console]::WriteL
 		t.Fatalf("PowerShell entry output = %q, error = %v", output, err)
 	}
 }
+
+func TestStoreRejectsUnreadableSizeWithoutReplacingProfiles(t *testing.T) {
+	store := NewStore(t.TempDir())
+	p, err := store.Upsert(HostProfile{Name: "saved", Host: "localhost", User: "cage", Auth: AuthConfig{Kind: "agent"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Auth = AuthConfig{Kind: "key_file", IdentityFile: filepath.Join(t.TempDir(), strings.Repeat("&", maxProfileBytes/5))}
+	if _, err = store.Upsert(p); err == nil {
+		t.Fatal("saved profile larger than read limit")
+	}
+	if got, err := store.Get(p.ID); err != nil || got.Auth.Kind != "agent" {
+		t.Fatalf("previous profile lost: %v %v", got, err)
+	}
+}

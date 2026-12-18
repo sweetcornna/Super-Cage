@@ -447,3 +447,10 @@ func TestUnreadableSettingsTurnClipboardWritesOff(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstLinePreservesUTF8(t *testing.T) {
+	first := strings.Repeat("x", 199)
+	if got := firstLine([]byte(first+"错"), nil); got != first {
+		t.Fatal(got)
+	}
+}
