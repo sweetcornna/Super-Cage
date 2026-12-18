@@ -34,7 +34,16 @@ enum MacGuestLoginCredential {
         guard status == errSecSuccess, let data = value as? Data else { throw CageUpdateError("本机钥匙串中没有可用的试用客机密码。") }
         return data
     }
-    static func copyForLogin() throws {
+    @MainActor private static var copiedRevision: Int?
+    @MainActor static var isOnClipboard: Bool {
+        guard let copiedRevision else { return false }
+        return NSPasteboard.general.changeCount == copiedRevision
+    }
+    @MainActor static func clearClipboard() {
+        if isOnClipboard { NSPasteboard.general.clearContents() }
+        copiedRevision = nil
+    }
+    @MainActor static func copyForLogin() throws {
         guard let text = String(data: try read(), encoding: .utf8) else { throw CageUpdateError("客机密码格式无效。") }
         let item = NSPasteboardItem()
         item.setString(text, forType: .string)
@@ -44,8 +53,9 @@ enum MacGuestLoginCredential {
         board.clearContents()
         guard board.writeObjects([item]) else { throw CageUpdateError("无法写入剪贴板。") }
         let change = board.changeCount
+        copiedRevision = change
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-            if board.changeCount == change { board.clearContents() }
+            if copiedRevision == change { clearClipboard() }
         }
     }
 }

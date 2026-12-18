@@ -41,9 +41,13 @@ internal static class SharedClipboard
     private static bool References(string[] selected, string[] owned)
     {
         var root = Path.GetDirectoryName(owned[0])!;
-        return selected.Any(path => Path.GetFullPath(path).Equals(root, StringComparison.OrdinalIgnoreCase)
-            || Path.GetFullPath(path).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-            || root.StartsWith(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        var prefix = root + Path.DirectorySeparatorChar;
+        return selected.Any(path => {
+            var full = Path.GetFullPath(path);
+            return full.Equals(root, StringComparison.OrdinalIgnoreCase)
+                || full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                || root.StartsWith(full.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        });
     }
 
     private static async Task ReleaseLocal(string id)
@@ -54,7 +58,7 @@ internal static class SharedClipboard
 
     private static async Task Collect()
     {
-        if (collecting) return;
+        if (collecting || (loaded && copies.Count == 0)) return;
         collecting = true;
         try
         {

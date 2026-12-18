@@ -43,10 +43,6 @@ internal sealed class MainWindow : Form
     // with (null: none, as always) and the frame support that needs them.
     private string? webArguments;
     private ScienceFrameHost? science;
-    // Navigations ScienceFrameHost held: cancelling one still raises
-    // NavigationCompleted (WebErrorStatus OperationCanceled), which is not a
-    // failure to load the workbench.
-    private readonly HashSet<ulong> heldNavigations = [];
 
     public MainWindow()
     {
@@ -90,7 +86,7 @@ internal sealed class MainWindow : Form
             SaveWindowPlacement();
             if (!allowQuit && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (_, _) => { science?.EndForExit(); lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
+        FormClosed += (_, _) => { generation.Begin(); science?.EndForExit(); lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
     }
 
     protected override void OnLoad(EventArgs e)
@@ -248,6 +244,9 @@ internal sealed class MainWindow : Form
             core.Settings.IsStatusBarEnabled = false; core.Settings.IsZoomControlEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false; core.Settings.IsGeneralAutofillEnabled = false;
+            // Navigation IDs are scoped to this WebView. A cancelled navigation
+            // from the old view must not suppress completion in the next one.
+            var heldNavigations = new HashSet<ulong>();
             core.NavigationStarting += (_, e) => {
                 if (!UpdatePolicy.IsWorkbench(e.Uri, expectedPort)) e.Cancel = true;
                 // The pane's document is going away: its frame goes first.
@@ -274,7 +273,7 @@ internal sealed class MainWindow : Form
             // longer than a few seconds (a DevTools call that never returns)
             // does not hold up the window: it stops, the journal stays for the
             // next start, and the diagnostics say so once.
-            var late = new CancellationTokenSource();
+            using var late = new CancellationTokenSource();
             try { await ScienceFrameHost.Sweep(core, data, late.Token).WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (TimeoutException)
             {

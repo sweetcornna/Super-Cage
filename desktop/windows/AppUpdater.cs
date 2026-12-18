@@ -25,9 +25,11 @@ internal sealed class AppUpdater : IDisposable
             var result = Path.Combine(Root, "last-result.json");
             if (File.Exists(result) && new FileInfo(result).Length <= 16384)
             {
-                var value = JsonDocument.Parse(File.ReadAllText(result)).RootElement;
+                using var document = JsonDocument.Parse(File.ReadAllText(result));
+                var value = document.RootElement;
+                if (value.ValueKind != JsonValueKind.Object) return;
                 state["message"] = value.Text("message");
-                if (value.TryGetProperty("success", out var success) && !success.GetBoolean()) { state["phase"] = "failed"; state["retryable"] = true; }
+                if (value.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.False) { state["phase"] = "failed"; state["retryable"] = true; }
             }
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
@@ -94,7 +96,8 @@ internal sealed class AppUpdater : IDisposable
             {
                 if (line.Length > 65536) throw new IOException("更新响应超过允许大小");
                 cancellation.CancelAfter(silence);
-                last = JsonDocument.Parse(line).RootElement.Clone();
+                using var document = JsonDocument.Parse(line);
+                last = document.RootElement.Clone();
                 retryAt = last.Text("retryAt");
                 foreach (var property in last.EnumerateObject())
                     if (property.Name is not ("archivePath" or "sha256")) state[property.Name] = property.Value.ValueKind switch {
@@ -108,6 +111,8 @@ internal sealed class AppUpdater : IDisposable
             }
             await process.WaitForExitAsync(token); await errors;
             if (process.ExitCode != 0) throw new IOException(last.ValueKind == JsonValueKind.Object && last.Text("message") is { Length: > 0 } error ? error : "更新请求未完成");
+            if (last.ValueKind != JsonValueKind.Object || last.Text("phase") is "" or "checking" or "downloading")
+                throw new IOException("更新请求未完成，请重试");
             if (checkOnly || last.Text("phase") != "downloaded") return;
             archive = UpdatePolicy.DownloadPath(last.Text("archivePath"), Root);
             var version = last.Text("latestVersion"); var digest = last.Text("sha256");
@@ -128,7 +133,7 @@ internal sealed class AppUpdater : IDisposable
         finally
         {
             if (started && !process.HasExited) process.Kill();
-            if (archive != null) { try { Directory.Delete(Path.GetDirectoryName(archive)!, true); } catch (IOException) { } }
+            if (archive != null) UpdateRecovery.CleanupDirectory(Path.GetDirectoryName(archive));
             cancellation.Dispose(); cancellation = null;
         }
         if (prepared != null) await Install();
@@ -154,8 +159,7 @@ internal sealed class AppUpdater : IDisposable
             // The helper outlives this App and must not retain its install path.
             start.WorkingDirectory = Root;
             start.RedirectStandardInput = true;
-            helper = new Process { StartInfo = start };
-            if (!helper.Start()) throw new IOException("无法启动安全安装程序");
+            helper = Process.Start(start) ?? throw new IOException("无法启动安全安装程序");
             await helper.StandardInput.WriteLineAsync(JsonSerializer.Serialize(prepared));
             await helper.StandardInput.FlushAsync(token);
             var ready = await helper.StandardOutput.ReadLineAsync(token);
@@ -174,15 +178,21 @@ internal sealed class AppUpdater : IDisposable
         catch (Exception error) { Change("failed", error is OperationCanceledException ? "安装准备超时，原应用已保留" : error.Message, true); reconnect(); }
         finally
         {
-            if (!committed && helper != null)
+            try
             {
-                helper.StandardInput.Close();
-                try { await helper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
-                catch (TimeoutException) { if (!helper.HasExited) helper.Kill(); }
+                if (!committed && helper != null)
+                {
+                    try { helper.StandardInput.Close(); } catch (IOException) { }
+                    try { await helper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+                    catch (TimeoutException) { if (!helper.HasExited) helper.Kill(); await helper.WaitForExitAsync(); }
+                }
             }
-            helper?.Dispose();
-            if (!committed) { try { File.Delete(helperPath); } catch (IOException) { } }
-            cancellation?.Dispose(); cancellation = null;
+            finally
+            {
+                helper?.Dispose();
+                if (!committed) UpdateRecovery.CleanupFile(helperPath);
+                cancellation.Dispose(); cancellation = null;
+            }
         }
     }
 

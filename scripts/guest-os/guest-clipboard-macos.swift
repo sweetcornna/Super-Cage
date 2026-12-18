@@ -349,12 +349,13 @@ private final class ClipboardAgent: @unchecked Sendable {
             }
         }
     }
-    private func beginTransfer(_ operation: String, input: FileHandle?, name: String? = nil) throws -> (Process, Pipe, UUID, String) {
+    private func beginTransfer(_ operation: String, input: Pipe, name: String? = nil) throws -> (Process, Pipe, UUID, String) {
         let epoch = try onGUI { () -> String in try check(); return session }
         let process = Process(); process.executableURL = helper
         process.arguments = [operation] + (name.map { [$0] } ?? (operation == "import" ? [] : ["--paths-stdin"]))
         let output = Pipe(); process.standardOutput = output; process.standardError = FileHandle.nullDevice
-        process.standardInput = input ?? FileHandle.nullDevice
+        // Process closes the parent’s read end only when given the Pipe itself.
+        process.standardInput = input
         let id = UUID()
         try onGUI {
             try check(epoch); transfers[id] = process
@@ -373,7 +374,7 @@ private final class ClipboardAgent: @unchecked Sendable {
         onGUI { fileReaders[reader] = values }
         defer { onGUI { fileReaders.removeValue(forKey: reader); if !recorded { copiesLoaded = false }; collectCopies() } }
         let input = Pipe()
-        let (process, output, id, epoch) = try beginTransfer(operation, input: input.fileHandleForReading)
+        let (process, output, id, epoch) = try beginTransfer(operation, input: input)
         defer { try? input.fileHandleForWriting.close(); if process.isRunning { process.terminate() }; process.waitUntilExit(); onGUI { _ = transfers.removeValue(forKey: id) } }
         try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: values)); try input.fileHandleForWriting.close()
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
@@ -540,7 +541,7 @@ private final class ClipboardAgent: @unchecked Sendable {
                 let name = operation == "upload" ? request["name"] as? String : nil
                 if operation == "upload" && (name == nil || name!.utf8.count > 255) { throw ClipboardFailure("invalid_files") }
                 let input = Pipe()
-                let (process, output, id, epoch) = try beginTransfer(operation == "upload" ? "save" : "import", input: input.fileHandleForReading, name: name)
+                let (process, output, id, epoch) = try beginTransfer(operation == "upload" ? "save" : "import", input: input, name: name)
                 var recorded = false
                 defer {
                     try? input.fileHandleForWriting.close()
@@ -570,7 +571,7 @@ private final class ClipboardAgent: @unchecked Sendable {
                 try onGUI { try check(); guard selected.allSatisfy({ known.contains($0) }) else { throw ClipboardFailure("unregistered_files") }; fileReaders[readerID] = selected }
                 defer { onGUI { fileReaders.removeValue(forKey: readerID); collectCopies() } }
                 let input = Pipe()
-                let (process, output, id, epoch) = try beginTransfer("export", input: input.fileHandleForReading)
+                let (process, output, id, epoch) = try beginTransfer("export", input: input)
                 defer { if process.isRunning { process.terminate() }; onGUI { _ = transfers.removeValue(forKey: id) } }
                 try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: selected)); try input.fileHandleForWriting.close()
                 while let data = try output.fileHandleForReading.read(upToCount: 65536), !data.isEmpty {

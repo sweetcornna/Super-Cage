@@ -73,7 +73,11 @@ internal static class Backend
             var errors = Drain(process.StandardError, timeout.Token);
             var text = await ReadLimited(process.StandardOutput, outputLimit, timeout.Token);
             await process.WaitForExitAsync(timeout.Token); await errors;
-            try { return (process.ExitCode, JsonDocument.Parse(text).RootElement.Clone()); }
+            try
+            {
+                using var response = JsonDocument.Parse(text);
+                return (process.ExitCode, response.RootElement.Clone());
+            }
             catch (JsonException) { throw new IOException("Super Cage 后台未返回有效状态，请查看工作台日志"); }
         }
         finally
@@ -96,7 +100,7 @@ internal static class Backend
     public static async Task Drain(StreamReader reader, CancellationToken token)
     {
         var buffer = new char[4096];
-        while (await reader.ReadAsync(buffer.AsMemory(), token) > 0) { }
+        while (await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false) > 0) { }
     }
     public static async Task Report(string message)
     {
@@ -105,10 +109,20 @@ internal static class Backend
             using var process = new Process { StartInfo = StartInfo(Executable, "diagnostic-event") };
             process.StartInfo.RedirectStandardInput = true;
             if (!process.Start()) return;
-            await process.StandardInput.WriteAsync(JsonSerializer.Serialize(new { source = "native", message = message[..Math.Min(message.Length, 4096)] }));
-            process.StandardInput.Close();
+            // ThreadException waits synchronously on the UI thread. No part of
+            // this exchange may depend on its message loop or a full pipe.
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await process.WaitForExitAsync(timeout.Token);
+            try
+            {
+                var output = Drain(process.StandardOutput, timeout.Token);
+                var errors = Drain(process.StandardError, timeout.Token);
+                var json = JsonSerializer.Serialize(new { source = "native", message = message[..Math.Min(message.Length, 4096)] });
+                await process.StandardInput.WriteAsync(json.AsMemory(), timeout.Token).ConfigureAwait(false);
+                await process.StandardInput.FlushAsync(timeout.Token).ConfigureAwait(false);
+                process.StandardInput.Close();
+                await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+            }
+            finally { if (!process.HasExited) process.Kill(); }
         }
         catch (Exception) { /* Logging failure must not recurse or replace the original error. */ }
     }

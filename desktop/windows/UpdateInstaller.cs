@@ -8,11 +8,22 @@ internal static class UpdateInstaller
 {
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int MessageBoxW(IntPtr owner, string text, string title, uint flags);
-    public static void VerifyArchive(string path, string hash, string version, string publisher)
+    private static FileStream OpenArchive(string path)
     {
         UpdatePolicy.DownloadPath(path, AppUpdater.Root); UpdatePolicy.PlainPath(path);
-        if (new FileInfo(path).Length is <= 0 or > (2L << 30)) throw new IOException("安装包大小无效");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+    }
+
+    public static void VerifyArchive(string path, string hash, string version, string publisher)
+    {
+        using var stream = OpenArchive(path);
+        VerifyArchive(stream, hash, version, publisher);
+    }
+
+    private static void VerifyArchive(FileStream stream, string hash, string version, string publisher)
+    {
+        var path = stream.Name;
+        if (stream.Length is <= 0 or > (2L << 30)) throw new IOException("安装包大小无效");
         var actual = Convert.ToHexString(SHA256.HashData(stream));
         if (hash.Length != 64 || !string.Equals(actual, hash, StringComparison.OrdinalIgnoreCase))
             throw new IOException("安装包下载后发生变化，请重新下载");
@@ -52,17 +63,17 @@ internal static class UpdateInstaller
             Authenticode.SamePublisher(original, ownPublisher);
             if (!UpdatePolicy.IsNewer(plan.Version, FileVersionInfo.GetVersionInfo(original).ProductVersion ?? ""))
                 throw new IOException("更新版本必须高于当前安装版本");
-            VerifyArchive(plan.Archive, plan.Digest, plan.Version, ownPublisher);
-            // Hold the verified file open without write/delete sharing until the
-            // installer exits. Another process cannot swap it after verification.
-            await using var archiveLock = new FileStream(plan.Archive, FileMode.Open, FileAccess.Read, FileShare.Read);
-            VerifyArchive(plan.Archive, plan.Digest, plan.Version, ownPublisher);
+            // Lock before the first read and retain the lock until installation
+            // finishes. There is no unlocked interval requiring a second hash.
+            await using var archiveLock = OpenArchive(plan.Archive);
+            VerifyArchive(archiveLock, plan.Digest, plan.Version, ownPublisher);
             using var parent = Process.GetProcessById(plan.ParentPid);
             if (parent.StartTime.ToUniversalTime().Ticks != plan.ParentStartTicks ||
                 !string.Equals(parent.MainModule?.FileName, original, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("更新请求进程身份不匹配");
-            backup = Path.Combine(AppUpdater.Root, "previous-" + plan.Confirmation);
-            if (Directory.Exists(backup)) throw new IOException("更新备份目录已存在");
+            var backupPath = Path.Combine(AppUpdater.Root, "previous-" + plan.Confirmation);
+            if (Directory.Exists(backupPath)) throw new IOException("更新备份目录已存在");
+            backup = backupPath;
             // Preparation is reversible and completes before the controller stops.
             CopyTree(plan.Target, backup);
             Authenticode.SamePublisher(UpdateRecovery.BackendPath(backup), ownPublisher);
@@ -103,8 +114,8 @@ internal static class UpdateInstaller
                 {
                     try
                     {
-                        var confirmation = JsonDocument.Parse(await File.ReadAllTextAsync(marker)).RootElement;
-                        ready = confirmation.Text("version") == plan.Version;
+                        using var confirmation = JsonDocument.Parse(await File.ReadAllTextAsync(marker));
+                        ready = confirmation.RootElement.Text("version") == plan.Version;
                     }
                     catch (IOException) { }
                     catch (JsonException) { }
@@ -248,12 +259,15 @@ internal static class UpdateInstaller
             using var process = new Process { StartInfo = Backend.StartInfo(executable, arguments.ToArray()) };
             if (!process.Start()) throw new IOException("无法启动安装文件保留组件");
             using var abort = deadline.Token.Register(() => { try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } });
-            var outputText = Backend.ReadLimited(process.StandardOutput, 65536, deadline.Token);
-            var errorText = Backend.ReadLimited(process.StandardError, 65536, deadline.Token);
+            // The script can still be moving files when diagnostics reach the
+            // display limit. Keep draining both streams through process exit.
+            var stdout = Backend.Drain(process.StandardOutput, deadline.Token);
+            var error = new char[65536];
+            var count = await process.StandardError.ReadBlockAsync(error.AsMemory(), deadline.Token);
+            await Backend.Drain(process.StandardError, deadline.Token);
             await process.WaitForExitAsync(deadline.Token);
-            await outputText;
-            var error = await errorText;
-            if (process.ExitCode != 0) throw new IOException("安装文件保留未完成：" + error.Trim());
+            await stdout;
+            if (process.ExitCode != 0) throw new IOException("安装文件保留未完成：" + new string(error, 0, count).Trim());
         }
         finally
         {
@@ -287,6 +301,10 @@ internal static class UpdateInstaller
                             path.Split('/').Any(part => part is "." or "..") || digest?.Length != 64 || !digest.All(char.IsAsciiHexDigit))
                             throw new JsonException("Invalid installation file record");
                         paths.Add(path);
+                        // Index directories once instead of scanning the entire
+                        // manifest for every unowned file in the installation.
+                        for (var slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
+                            paths.Add(path[..slash]);
                     }
                     if (paths.Count > 0) { paths.Add("Cage.install-files.json"); owned = paths; }
                 }
@@ -305,7 +323,7 @@ internal static class UpdateInstaller
             if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
             var relative = Path.GetRelativePath(source, entry);
             var key = relative.Replace(Path.DirectorySeparatorChar, '/');
-            if (owned != null && !owned.Contains(key) && !owned.Any(path => path.StartsWith(key + "/", StringComparison.OrdinalIgnoreCase))) continue;
+            if (owned != null && !owned.Contains(key)) continue;
             var destination = Path.Combine(target, relative);
             if ((attributes & FileAttributes.Directory) != 0) { Directory.CreateDirectory(destination); pending.Enqueue(entry); }
             else

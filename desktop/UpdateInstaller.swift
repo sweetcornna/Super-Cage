@@ -93,7 +93,7 @@ final class CageUpdateInstaller: NSObject, NSApplicationDelegate {
                 try self.replace()
                 DispatchQueue.main.async { self.openInstalled() }
             } catch {
-                if self.parent?.isTerminated == true { self.recover(error.localizedDescription) }
+                if self.committed && self.parent.isTerminated { self.recover(error.localizedDescription) }
                 else if self.committed { self.record(success: false, message: error.localizedDescription); self.exitHelper() }
                 else { self.finishBeforeCommit(error.localizedDescription) }
             }

@@ -107,21 +107,22 @@ static void input_initialize(WebKitWebView *web) {
 }
 
 static gboolean input_handle(JsonObject *request) {
-    const char *operation = json_object_has_member(request, "operation") ? json_object_get_string_member(request, "operation") : "";
-    const char *owner = json_object_has_member(request, "owner") ? json_object_get_string_member(request, "owner") : "";
-    if (!g_uuid_string_is_valid(owner)) return FALSE;
-    if (!strcmp(operation, "activate")) {
-        if (g_strcmp0(owner, native_input.owner)) { input_cancel(); g_free(native_input.owner); native_input.owner = g_strdup(owner); }
-        gtk_im_context_set_client_window(native_input.context, gtk_widget_get_window(GTK_WIDGET(native_input.web)));
-        gtk_im_context_focus_in(native_input.context);
-    } else if (g_strcmp0(owner, native_input.owner)) return FALSE;
-    if (!strcmp(operation, "activate") || !strcmp(operation, "caret")) {
+    const char *operation = text_member(request, "operation");
+    const char *owner = text_member(request, "owner");
+    gboolean activate = !strcmp(operation, "activate");
+    if (!g_uuid_string_is_valid(owner) || (!activate && g_strcmp0(owner, native_input.owner))) return FALSE;
+    if (activate || !strcmp(operation, "caret")) {
         double scale = webkit_web_view_get_zoom_level(native_input.web);
         double x = json_object_get_double_member_with_default(request, "x", 0);
         double y = json_object_get_double_member_with_default(request, "y", 0);
         double height = json_object_get_double_member_with_default(request, "height", 24);
         if (!isfinite(x) || !isfinite(y) || !isfinite(height) || height <= 0 || fabs(x) > 32768 || fabs(y) > 32768 || height > 4096) return FALSE;
         GdkRectangle caret = {(int)(x * scale), (int)(y * scale), 0, MAX(1, (int)(height * scale))};
+        if (activate) {
+            if (g_strcmp0(owner, native_input.owner)) { input_cancel(); g_free(native_input.owner); native_input.owner = g_strdup(owner); }
+            gtk_im_context_set_client_window(native_input.context, gtk_widget_get_window(GTK_WIDGET(native_input.web)));
+            gtk_im_context_focus_in(native_input.context);
+        }
         gtk_im_context_set_cursor_location(native_input.context, &caret);
     } else if (!strcmp(operation, "cancel")) input_cancel();
     else if (!strcmp(operation, "deactivate")) {
