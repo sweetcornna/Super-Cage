@@ -886,6 +886,8 @@ func (a *attacher) run(ctx context.Context, ws *controlwire.Conn) Exit {
 				a.sendSize()
 			case data, ok := <-inputs:
 				if !ok {
+					// A trailing Esc can still be buffered by the input parser.
+					_, streamErr = a.forward(ctx, a.releaseInput(), paste)
 					detached = true
 					break pump
 				}

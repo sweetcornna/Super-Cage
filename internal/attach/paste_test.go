@@ -75,3 +75,22 @@ func writePNG(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+func TestReadImageRefusesOrdinaryFilesBeforeLoadingTheirContents(t *testing.T) {
+	path := t.TempDir() + "/drop.png"
+	if err := os.WriteFile(path, []byte("ordinary text in a file named like an image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readImageFile(path); err != errNotImage || b != nil {
+		t.Fatal("read an ordinary file as an image")
+	}
+	writePNG(t, path)
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readImageFile(path)
+	if err != nil || !bytes.Equal(want, got) {
+		t.Fatal("image contents changed", err)
+	}
+}

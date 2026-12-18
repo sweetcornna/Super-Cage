@@ -77,7 +77,7 @@ func (p *attachPaste) feed(ctx context.Context, data []byte) error {
 			return nil
 		}
 		cut := len(attachPasteStart) + end + len(attachPasteEnd)
-		paste, rest := p.pending[:cut], append([]byte(nil), p.pending[cut:]...)
+		paste, rest := p.pending[:cut], p.pending[cut:]
 		p.stop()
 		if err := p.deliver(ctx, paste); err != nil {
 			return err
@@ -309,11 +309,27 @@ func readImageFile(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() == 0 || opened.Size() > MaxImageBytes {
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() < 12 || opened.Size() > MaxImageBytes {
 		return nil, errNotImage
 	}
-	data, err := io.ReadAll(io.NewSectionReader(f, 0, MaxImageBytes+1))
-	if err != nil || len(data) > MaxImageBytes {
+	// A bracketed paste may name an arbitrary local file. Read only the
+	// signature until we recognize an image supported by acceptImage.
+	var header [12]byte
+	if _, err := io.ReadFull(f, header[:]); err != nil {
+		return nil, errNotImage
+	}
+	if string(header[:8]) != "\x89PNG\r\n\x1a\n" && string(header[:2]) != "\xff\xd8" &&
+		string(header[:6]) != "GIF87a" && string(header[:6]) != "GIF89a" &&
+		!(string(header[:4]) == "RIFF" && string(header[8:]) == "WEBP") {
+		return nil, errNotImage
+	}
+	data := make([]byte, opened.Size())
+	copy(data, header[:])
+	if _, err := io.ReadFull(f, data[len(header):]); err != nil {
+		return nil, errNotImage
+	}
+	current, err := f.Stat()
+	if err != nil || current.Size() != opened.Size() || !current.ModTime().Equal(opened.ModTime()) {
 		return nil, errNotImage
 	}
 	return data, nil
