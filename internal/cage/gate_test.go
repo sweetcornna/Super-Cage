@@ -307,6 +307,26 @@ func TestGateControlAuthenticationAndConfigInvalidation(t *testing.T) {
 	if _, err = client.Status(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", client.record.Socket)
+	}}
+	defer transport.CloseIdleConnections()
+	for _, name := range []string{"Origin", "Authorization"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://cage/status", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+client.record.Token)
+		req.Header.Add(name, "")
+		resp, err := transport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("accepted ambiguous %s", name)
+		}
+	}
 	bad := *client
 	bad.record.Token = strings.Repeat("0", 64)
 	if _, err = bad.Status(context.Background()); err == nil {
@@ -400,5 +420,39 @@ func TestLoadRejectsHiddenTrailingConfiguration(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("accepted a second configuration after the read limit")
+	}
+}
+
+func TestGateCannotStartCheckAfterControllerStops(t *testing.T) {
+	g := fixtureGate(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	g.Close("stopped")
+	if err := g.beginCheck(ctx); err != context.Canceled || g.Status().Mode != GateClosed {
+		t.Fatal("a pending check reopened the stopped controller", err)
+	}
+}
+
+func TestGateClientRejectsConcatenatedStatus(t *testing.T) {
+	dir, err := os.MkdirTemp(gateTempDir(), "gate-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		encoder := json.NewEncoder(w)
+		_ = encoder.Encode(GateStatus{RunID: "current", Policy: SafetyPolicyVersion})
+		_ = encoder.Encode(GateStatus{RunID: "other", Policy: SafetyPolicyVersion})
+	})}
+	defer server.Close()
+	go server.Serve(listener)
+	client := GateClient{record: gateRecord{Socket: path, RunID: "current"}}
+	if _, err := client.Status(t.Context()); err == nil || !strings.Contains(err.Error(), "当前运行实例") {
+		t.Fatal("invalid status was not rejected", err)
 	}
 }

@@ -302,11 +302,21 @@ func (g *EgressGate) Close(reason string) {
 }
 
 func (g *EgressGate) BeginCheck() error {
+	return g.beginCheck(context.Background())
+}
+
+func (g *EgressGate) beginCheck(controller context.Context) error {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return err
 	}
 	g.mu.Lock()
+	// Stop cancels the controller before closing the gate. A check already
+	// reading its config must never reopen a stopped controller's gate.
+	if err := controller.Err(); err != nil {
+		g.mu.Unlock()
+		return err
+	}
 	connections := g.transitionLocked(GateChecking, false, "关键检查进行中")
 	g.state.CheckID = hex.EncodeToString(id[:])
 	g.state.IPv6LinkProbeCheck = ""
