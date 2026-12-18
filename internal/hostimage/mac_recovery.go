@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sylvinus/agent-vm/internal/host"
 )
 
 // Apple Internet Recovery's public protocol and EFI verification key are
@@ -46,7 +48,10 @@ func verifyRecoverySignature(data []byte) error {
 }
 
 func PrepareIntelRecovery(ctx context.Context, cache, version string, transport http.RoundTripper) (string, error) {
-	major := strings.Split(version, ".")[0]
+	major, _, _ := strings.Cut(version, ".")
+	if _, err := strconv.ParseUint(major, 10, 32); err != nil {
+		return "", errors.New("invalid Apple recovery version")
+	}
 	image, manifest := filepath.Join(cache, "BaseSystem-"+major+".dmg"), filepath.Join(cache, "BaseSystem-"+major+".chunklist")
 	verify := func() error {
 		data, err := os.ReadFile(manifest)
@@ -162,16 +167,16 @@ func PrepareIntelRecovery(ctx context.Context, cache, version string, transport 
 		return "", errors.New("invalid Apple recovery image size")
 	}
 	partial := image + ".partial"
-	file, err := os.OpenFile(partial, os.O_CREATE|os.O_RDWR, 0600)
+	root, err := os.OpenRoot(cache)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	file, offset, err := OpenPartial(root, filepath.Base(partial))
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", err
-	}
-	offset := info.Size()
 	if offset > size {
 		if err := file.Truncate(0); err != nil {
 			return "", err
@@ -193,7 +198,7 @@ func PrepareIntelRecovery(ctx context.Context, cache, version string, transport 
 	if err := os.Rename(partial, image); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(manifest, data, 0600); err != nil {
+	if err := host.WritePrivateFile(manifest, data); err != nil {
 		return "", err
 	}
 	return image, nil
