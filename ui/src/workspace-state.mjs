@@ -1,4 +1,19 @@
 import { rankOf } from "./session-order.mjs";
+import { reuseItems } from "./poll-state.mjs";
+
+// Browser events carry only browser tabs. Full polls also retire closed
+// terminals, except for placeholders still being created on this client.
+export function reconcileTabs(previous, incoming, browserOnly = false) {
+  const remaining = new Map(incoming.map(tab => [tab.id, tab]));
+  const next = [];
+  for (const tab of previous) {
+    if (remaining.has(tab.id)) {
+      next.push(remaining.get(tab.id));
+      remaining.delete(tab.id);
+    } else if (tab.pending || (browserOnly && tab.kind === "terminal")) next.push(tab);
+  }
+  return reuseItems(previous, next.concat([...remaining.values()]));
+}
 
 export function readLocal(key, fallback) {
   try {
@@ -64,9 +79,10 @@ export function focusTab(layout, id) {
 }
 
 export function splitTab(layout, tabs, id, side) {
-  if (!tabs.some(tab => tab.id === id)) return layout;
+  const ids = new Set(tabs.map(tab => tab.id));
+  if (!ids.has(id)) return layout;
   const opposite = layout.side === side ? layout.other : layout.active;
-  const other = [opposite, layout.other, layout.active, ...tabs.map(tab => tab.id)]
-    .find(candidate => candidate !== id && tabs.some(tab => tab.id === candidate));
+  const other = [opposite, layout.other, layout.active, ...ids]
+    .find(candidate => candidate !== id && ids.has(candidate));
   return other ? { active: id, other, side } : layout;
 }

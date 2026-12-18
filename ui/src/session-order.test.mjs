@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { projectSessionRows, sessionKey } from "./session-order.mjs";
+import { projectRows, projectSessionRows, sessionKey } from "./session-order.mjs";
+
+test("project rows preserve cross-folder order and shared folders without rescanning each session", () => {
+  let reads = 0;
+  const sessions = ["b", "a", "b"].map(path => ({ get workspace() { reads++; return path; } }));
+  const term = { kind: "terminal", workspace: "b" };
+  const rows = projectRows([{ workspace: "all", folders: ["a", "b", "b"] }, { path: "b", folders: [] }],
+    sessions, [term, { kind: "web", workspace: "a" }]);
+  assert.equal(reads, sessions.length);
+  assert.deepEqual(rows.get("all").sessions, sessions);
+  assert.deepEqual(rows.get("b").sessions, [sessions[0], sessions[2]]);
+  assert.deepEqual(rows.get("all").terminals, [term]);
+});
 
 const sessions = [
   { id: "one", title: "第一段", pinned: true },

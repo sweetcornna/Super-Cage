@@ -25,7 +25,7 @@ const carriesPairCode = content => typeof content.text === "string" && PAIR_CODE
 // immediately on visibility change (guest-to-host WebSocket pushes stay live).
 export function shareClipboard({ connect, native, onStatus, setActive, interval = 300, schedule = setTimeout, visible = true }) {
   let socket, timer, retry, disposed = false, pageVisible = Boolean(visible), revision, revisionStale = !pageVisible, generation = 0, guestReady = false, guestSession, failures = 0;
-  let polling, writes = Promise.resolve(), lastPayload = "", serial = 0, errorShown = false, acknowledgedRevision;
+  let polling, writes = Promise.resolve(), lastPayload = null, serial = 0, errorShown = false, acknowledgedRevision;
   let sessionGeneration = 0;
   let sessionController = new AbortController();
   const acknowledgements = new Map();
@@ -45,7 +45,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   const invalidateSession = () => {
     generation++; sessionGeneration++;
     sessionController.abort(); sessionController = new AbortController();
-    guestReady = false; revision = undefined; acknowledgedRevision = undefined; revisionStale = !pageVisible; lastPayload = "";
+    guestReady = false; revision = undefined; acknowledgedRevision = undefined; revisionStale = !pageVisible; lastPayload = null;
     polling = undefined; writes = Promise.resolve();
     for (const pending of acknowledgements.values()) pending.reject();
     acknowledgements.clear();
@@ -72,6 +72,8 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   const payload = value => typeof value.text === "string" ? { text: value.text }
     : typeof value.png === "string" ? { png: value.png }
       : typeof value.files === "string" ? { files: value.files } : null;
+  // Payloads have a single string field. Compare it without serializing large images again.
+  const repeated = value => lastPayload && value.text === lastPayload.text && value.png === lastPayload.png && value.files === lastPayload.files;
   const readHost = async (initial = false) => {
     if (disposed || !guestReady || socket?.readyState !== 1) return;
     const currentSocket = socket, currentGeneration = generation, session = sessionGeneration;
@@ -92,11 +94,10 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       revision = value.revision;
       if (pageVisible) revisionStale = false;
       if (!content) throw new Error("Clipboard content unavailable");
-      const encoded = JSON.stringify(content);
-      if (!carriesPairCode(content) && (initial || value.revision !== acknowledgedRevision || encoded !== lastPayload)) await send(currentSocket, content);
+      if (!carriesPairCode(content) && (initial || value.revision !== acknowledgedRevision || !repeated(content))) await send(currentSocket, content);
       if (disposed || !guestReady || socket !== currentSocket || currentGeneration !== generation) return;
       acknowledgedRevision = value.revision;
-      lastPayload = encoded;
+      lastPayload = content;
       setActive(true);
       errorShown = false;
       failures = 0;
@@ -104,7 +105,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       if (disposed || socket !== currentSocket || session !== sessionGeneration) return;
       warn();
       setActive(false);
-      revision = undefined; lastPayload = "";
+      revision = undefined; lastPayload = null;
       currentSocket.close();
       throw new Error("Clipboard synchronization failed");
     } finally { releaseFiles(); }
@@ -134,8 +135,9 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       acknowledgements.get(value.ack)?.resolve(); acknowledgements.delete(value.ack); return;
     }
     if (value.error) { warn(); socket?.close(); return; }
-    const content = payload(value), sequence = ++generation, currentSocket = socket, session = sessionGeneration;
+    const content = payload(value);
     if (!content) return;
+    const sequence = ++generation, currentSocket = socket, session = sessionGeneration;
     const releaseFiles = retainFiles(content);
     writes = writes.then(async () => {
       if (disposed || !guestReady || socket !== currentSocket || sequence !== generation) return;
@@ -157,14 +159,14 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
           return;
         }
       }
-      if (JSON.stringify(content) === lastPayload && expectedRevision === revision) return;
+      if (expectedRevision === revision && repeated(content)) return;
       const result = await native("clipboardSyncWrite", { ...content, revision: expectedRevision });
       if (disposed || socket !== currentSocket || session !== sessionGeneration) return;
       if (result.superseded) { void poll().catch(warn); return; }
       revision = result.revision;
       acknowledgedRevision = result.revision;
       revisionStale = !pageVisible;
-      lastPayload = JSON.stringify(content);
+      lastPayload = content;
       onStatus(content.files ? "文件已复制到本机，可在本机粘贴" : "已复制到本机");
     }).catch(() => {
       if (session === sessionGeneration) warn();
@@ -179,7 +181,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   };
   const open = () => {
     if (disposed) return;
-    revision = undefined; revisionStale = !pageVisible; lastPayload = ""; guestReady = false;
+    revision = undefined; revisionStale = !pageVisible; lastPayload = null; guestReady = false;
     socket = connect();
     const connection = socket;
     socket.onopen = () => {

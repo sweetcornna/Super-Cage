@@ -1,6 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { reconcileTabs } from "./workspace-state.mjs";
 import { keepSame, reuseItems, sameValue, terminalListDue, terminalListRefreshPolls } from "./poll-state.mjs";
+
+test("browser events preserve pending and terminal rows, unchanged objects and client ordering", () => {
+  const tab = { id: "web:1", title: "page" }, terminal = { id: "terminal:1", kind: "terminal" };
+  const pending = { id: "pending", pending: true }, next = { id: "web:2" };
+  const previous = [terminal, tab, pending];
+  assert.equal(reconcileTabs(previous, [{ ...tab }], true), previous);
+  const merged = reconcileTabs(previous, [next, { ...tab }], true);
+  assert.equal(merged[1], tab);
+  assert.deepEqual(merged, [...previous, next]);
+  assert.deepEqual(reconcileTabs(merged, [next]), [pending, next]);
+});
 
 test("values compare by content", () => {
   assert.equal(sameValue({ a: 1, b: [1, { c: "x" }], d: null }, { d: null, b: [1, { c: "x" }], a: 1 }), true);

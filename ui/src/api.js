@@ -36,6 +36,7 @@ async function renewSession() {
 // empty: a 204 answer (an unchanged held list or session) resolves null.
 export async function api(path, body, method, headers = {}, { signal, empty = false } = {}) {
   const connection = getClientContext().connection_id;
+  const bound = path !== "/session" && !path.startsWith("/agent/native") && (!path.startsWith("/client/") || isProjectSharesPath(path));
   const options = {
     method: method || (body === undefined ? "GET" : "POST"),
     headers: { ...connectionHeaders(path), ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers },
@@ -43,7 +44,8 @@ export async function api(path, body, method, headers = {}, { signal, empty = fa
     signal,
   };
   const send = async () => {
-    try { return await fetch("/api" + path, options); }
+    let response;
+    try { response = await fetch("/api" + path, options); }
     catch (error) {
       if (signal?.aborted) throw signal.reason;
       reportDiagnostic("frontend", error);
@@ -51,22 +53,32 @@ export async function api(path, body, method, headers = {}, { signal, empty = fa
       if (error instanceof TypeError) throw new WorkbenchUnreachable(message, { cause: error });
       throw new Error(message, { cause: error });
     }
+    signal?.throwIfAborted();
+    if (bound) assertConnection(connection);
+    return response;
   };
   let response = await send();
   // Authentication fails before a handler runs, so retrying this rejected
   // request once does not repeat an accepted mutation.
   if (response.status === 401 && path !== "/session" && nativeAvailable()) {
     await renewSession();
+    signal?.throwIfAborted();
+    if (bound) assertConnection(connection);
     response = await send();
   }
   if (response.status === 423 && !path.startsWith("/client/")) window.dispatchEvent(new Event("cage-account-locked"));
-  if (!response.ok) throw await responseError(response, path, options.method);
+  if (!response.ok) {
+    const error = await responseError(response, path, options.method);
+    signal?.throwIfAborted();
+    throw error;
+  }
   let value = null;
   if (!(empty && response.status === 204)) {
     try { value = await response.json(); }
-    catch (error) { reportDiagnostic("frontend", error); throw new Error(`${operationName(path, options.method)}失败：后台返回的结果格式无效。请重新连接；仍出现时在设置中导出诊断包。`, { cause: error }); }
+    catch (error) { signal?.throwIfAborted(); reportDiagnostic("frontend", error); throw new Error(`${operationName(path, options.method)}失败：后台返回的结果格式无效。请重新连接；仍出现时在设置中导出诊断包。`, { cause: error }); }
   }
-  if (path !== "/session" && !path.startsWith("/agent/native") && (!path.startsWith("/client/") || isProjectSharesPath(path))) assertConnection(connection);
+  signal?.throwIfAborted();
+  if (bound) assertConnection(connection);
   return value;
 }
 export async function uploadFile(path, file, { signal, onProgress } = {}) {
@@ -85,13 +97,13 @@ export async function uploadFile(path, file, { signal, onProgress } = {}) {
     request.onabort = () => { cleanup(); reject(new DOMException("上传已取消", "AbortError")); };
     request.onload = () => {
       cleanup();
+      try { assertConnection(connection); }
+      catch (error) { reject(error); return; }
       if (request.status === 423) window.dispatchEvent(new Event("cage-account-locked"));
       if (request.status !== 200) {
         const error = new Error(httpErrorMessage(path, request.status, request.responseText, request.getResponseHeader("Content-Type") || ""));
         error.status = request.status; reject(error); return;
       }
-      try { assertConnection(connection); }
-      catch (error) { reject(error); return; }
       try { resolve(JSON.parse(request.responseText)); }
       catch { reject(new Error("上传文件后未收到有效确认。请先核对目标是否已收到文件，避免重复上传；仍失败时导出诊断包。")); }
     };
@@ -102,6 +114,7 @@ export async function uploadFile(path, file, { signal, onProgress } = {}) {
   catch (error) {
     if (error.status !== 401 || !nativeAvailable() || signal?.aborted) throw error;
     await renewSession();
+    assertConnection(connection);
     return send();
   }
 }
@@ -157,14 +170,14 @@ export function normalizeURL(text) {
   const value = text.trim();
   if (!value || value === "about:blank") return "about:blank";
   if (/^https?:\/\//i.test(value)) return new URL(value).href;
-  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^localhost:\d+/i.test(value))
+  if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:localhost|[\w.-]+\.[\w-]+):\d+(?:[/?#]|$)/i.test(value))
     throw new Error("地址仅支持 http 或 https");
   if (
     !/\s/.test(value) &&
-    (value.includes(".") || /^localhost(?::\d+)?(?:\/|$)/i.test(value))
+    (value.includes(".") || /^(?:localhost|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(value))
   )
     return new URL(
-      (/^localhost|^127\./.test(value) ? "http://" : "https://") + value,
+      (/^(?:localhost|\[::1\]|127(?:\.\d+){3})(?:[/:?#]|$)/i.test(value) ? "http://" : "https://") + value,
     ).href;
   return "https://www.google.com/search?q=" + encodeURIComponent(value);
 }

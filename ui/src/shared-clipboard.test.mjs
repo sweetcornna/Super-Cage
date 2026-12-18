@@ -272,6 +272,21 @@ test("text, images and file selections synchronize both ways and do not echo", a
   } finally { f.controller.dispose(); }
 });
 
+test("an unrelated socket message leaves a queued clipboard update intact and equality respects format", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.guest({ text: "abc" });
+    f.guest({ ignored: true });
+    await settle();
+    f.guest({ png: "abc" });
+    await settle();
+    f.guest({ png: "abc" });
+    await settle();
+    assert.deepEqual(f.writes, [{ text: "abc" }, { png: "abc" }]);
+  } finally { f.controller.dispose(); }
+});
+
 test("a local copy made before a delayed guest write wins", async () => {
   const f = fixture();
   try {

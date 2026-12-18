@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy, ExternalLink, KeyRound, LoaderCircle, Monitor, Network, RefreshCw, Search, Smartphone, Terminal, Trash2 } from "lucide-react";
 import { api, writeClipboard } from "./api";
 import { EmptyState } from "./drawings";
@@ -26,8 +26,9 @@ export function TailscalePanel({ status, onOpenLogin, onOpenBrowser, onInstall, 
   const ready = status.ready && !status.job?.running;
   const connected = ready && state?.backend === "Running";
   const address = state?.ips?.find(ip => !ip.includes(":"));
-  const peers = [...(state?.peers || [])].sort((a, b) => Number(b.online) - Number(a.online) || deviceName(a).localeCompare(deviceName(b)));
-  const visible = peers.filter(peer => [deviceName(peer), peer.name, peer.ip, peer.os].some(value => value?.toLowerCase().includes(query.trim().toLowerCase())));
+  const peers = useMemo(() => [...(state?.peers || [])].sort((a, b) => Number(b.online) - Number(a.online) || deviceName(a).localeCompare(deviceName(b))), [state?.peers]);
+  const search = query.trim().toLowerCase();
+  const visible = useMemo(() => search ? peers.filter(peer => [deviceName(peer), peer.name, peer.ip, peer.os].some(value => value?.toLowerCase().includes(search))) : peers, [peers, search]);
   const openLogin = async value => {
     loginRequested.current = false;
     setLoginError("");
@@ -73,14 +74,20 @@ export function TailscalePanel({ status, onOpenLogin, onOpenBrowser, onInstall, 
   }, [ready, windowVisible]);
   const act = async (action, body = {}) => {
     if (busy) return;
-    setBusy(true); setError(""); setLoginError(""); setNotice(""); revision.current++;
+    setBusy(true); setError(""); setLoginError(""); setNotice("");
+    const current = ++revision.current;
     try {
       inflight.current = true;
       const value = await api(`/tailscale/${action}`, body);
-      if (mounted.current) { setState(value); if (action === "add-key") setKey(""); }
+      if (!mounted.current || current !== revision.current) return;
+      setState(value);
+      if (action === "add-key") setKey("");
       return value;
-    } catch (e) { if (mounted.current) setError(e.message); }
-    finally { inflight.current = false; if (mounted.current) setBusy(false); }
+    } catch (e) { if (mounted.current && current === revision.current) setError(e.message); }
+    finally {
+      if (current === revision.current) inflight.current = false;
+      if (mounted.current) setBusy(false);
+    }
   };
   const login = async () => {
     loginRequested.current = true;

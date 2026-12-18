@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createWorkbench } from "./workbench-fixture.mjs";
 const engine = process.env.CAGE_TEST_BROWSER || "chromium";
-const output = new URL(`../../docs/test-reports/2026-11-09-tailscale-redesign/${engine}/`, import.meta.url);
+const output = process.env.CAGE_TEST_CAPTURE ? pathToFileURL(process.env.CAGE_TEST_CAPTURE + "/") : new URL(`../../docs/test-reports/2026-11-09-tailscale-redesign/${engine}/`, import.meta.url);
 await mkdir(output, { recursive: true });
 let copied = "", fail = false, delayed = false, failKey = false, failService = false, failBrowser = true;
 let tail = { installed: true, version: "1.104.5", enabled: false, backend: "Stopped", ips: [], peers: [], keys: [], forwards: [], user: "cage", ssh_port: 22 };
@@ -58,6 +58,7 @@ try {
   await panel.getByText("登录账号 · owner@example.invalid", { exact: true }).waitFor();
   assert.equal(await panel.locator(".tailscale-peer").first().getByText("my-computer", { exact: true }).count(), 1);
   await panel.getByLabel("搜索设备").fill("100.88.2.5"); assert.equal(await panel.locator(".tailscale-peer").count(), 1);
+  await panel.getByLabel("搜索设备").fill("  OFFLINE-SERVER "); assert.equal(await panel.locator(".tailscale-peer").count(), 1);
   await panel.getByLabel("搜索设备").fill("missing"); await panel.getByText("没有匹配的设备，请尝试其他名称或地址。", { exact: true }).waitFor();
   await panel.getByLabel("搜索设备").fill("");
   await page.screenshot({ animations: "disabled", path: fileURLToPath(new URL("connected.png", output)) });

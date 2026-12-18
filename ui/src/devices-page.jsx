@@ -49,6 +49,7 @@ export default function DevicesPage({ relay, savedRelay, busy: working, onRelayC
     document.addEventListener("visibilitychange", back);
     window.addEventListener("focus", back);
     return () => {
+      revision.current++;
       document.removeEventListener("visibilitychange", back);
       window.removeEventListener("focus", back);
     };
@@ -75,7 +76,7 @@ export default function DevicesPage({ relay, savedRelay, busy: working, onRelayC
     try {
       await api("/client/devices/" + encodeURIComponent(computer.id), undefined, "DELETE", {}, { empty: true }).catch((reason) => { if (reason.status !== 404) throw reason; });
       revision.current++;
-      setJoined((previous) => ({ ...previous, computers: previous.computers.filter((item) => item.id !== computer.id) }));
+      setJoined(previous => previous && ({ ...previous, computers: previous.computers.filter(item => item.id !== computer.id) }));
       void refresh();
     } catch (reason) { fail(computer.id, reason); }
     finally { setBusy(""); }

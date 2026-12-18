@@ -39,7 +39,7 @@ import { EmptyState } from "./drawings";
 import "@xterm/xterm/css/xterm.css";
 import "./terminal-pending.css";
 
-const terminalAccountRequest = (path, options) => api("/cli" + path, options.body);
+const terminalAccountRequest = (path, options) => api("/cli" + path, options.body, undefined, {}, { signal: options.signal });
 
 export const RemoteView = forwardRef(function RemoteView(
   { visible, focused = true, keyboard, guestPlatform = "linux", systemClipboard = true, tabId, copyScope = tabId, onStatus, onFallback, desktop = false, zoom = 1 },
@@ -923,7 +923,7 @@ export function TerminalView({
   return (
     <div className={`terminal-view ${visible ? "" : "concealed"}`}>
       {session.workspace_notice && <p className="connection-banner" role="status">{session.workspace_notice}</p>}
-      {visible && session.cli_session_id && <SessionAccount id={session.cli_session_id} request={terminalAccountRequest} compact
+      {visible && session.cli_session_id && <SessionAccount key={session.cli_session_id} id={session.cli_session_id} request={terminalAccountRequest} compact
         onChanged={onAccountChanged} />}
       {visible && session.terminalKind === "agent" && session.agent_id && (
         <AgentTerminalBar

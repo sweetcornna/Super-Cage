@@ -22,7 +22,7 @@ import { SafetyMessage } from "./safety-message";
 import { SetupProgress } from "./setup-progress";
 import { isCloudWorkbench, isRemoteClient } from "./client-context.mjs";
 import { greeting, relativeDay } from "./local-time.mjs";
-import { newestFirst } from "./session-order.mjs";
+import { newestFirst, projectRows as groupProjects } from "./session-order.mjs";
 import { projectName } from "./workspace-state.mjs";
 
 const RECENT_LIMIT = 5;
@@ -57,13 +57,14 @@ export function WorkbenchHome({
     .filter((session) => session.title)
     .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || newestFirst(a, b))
     .slice(0, RECENT_LIMIT), [sessions]);
-  const projectRows = useMemo(() => projects.map((path) => {
-    const folders = groups.find((group) => group.workspace === path)?.folders || [path];
-    const own = sessions.filter((session) => folders.includes(session.workspace));
-    const live = tabs.filter((tab) => tab.kind === "terminal" && !tab.closed && folders.includes(tab.workspace));
-    return { path, name: projectName(path, groups), folders, sessions: own.length,
-      working: own.filter((session) => session.active).length, terminals: live.length };
-  }), [projects, groups, sessions, tabs]);
+  const projectRows = useMemo(() => {
+    const rows = groupProjects(groups, sessions, tabs);
+    return projects.map(path => {
+      const { project, folders, sessions: own, terminals } = rows.get(path);
+      return { path, name: projectName(path, [project]), folders, sessions: own.length,
+        working: own.filter(session => session.active).length, terminals: terminals.filter(tab => !tab.closed).length };
+    });
+  }, [projects, groups, sessions, tabs]);
 
   const title = storageRecovery ? "环境存储需要恢复"
     : setupProgress ? (status.job.error ? "环境安装未完成" : "正在安装 Super Cage 环境")

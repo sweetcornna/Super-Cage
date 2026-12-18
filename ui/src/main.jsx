@@ -17,7 +17,7 @@ import { Modal } from "./modal";
 import {
   isPendingTerminal, loginTerminalKind, markPendingTab, pendingTerminalTab, renamePendingLayout, settlePendingTab,
 } from "./terminal-pending.mjs";
-import { keepSame, reuseItems, terminalListDue } from "./poll-state.mjs";
+import { keepSame, terminalListDue } from "./poll-state.mjs";
 import { readTerminalFocus, terminalFocusAction, terminalFocusFor, writeTerminalFocus } from "./terminal-focus.mjs";
 import { usePasswordVault } from "./password-vault";
 import { validGuestChoice } from "./guest-system-picker";
@@ -49,6 +49,7 @@ import { EnvironmentClock } from "./environment-clock";
 import {
   readLocal,
   orderedTabs,
+  reconcileTabs,
   focusTab,
   splitTab,
   projectName,
@@ -159,14 +160,14 @@ function App() {
     [startRequest, setStartRequest] = useState(null),
     [settingsSection, setSettingsSection] = useState("keyboard"),
     [home, setHome] = useState(true),
-    [sidebarCollapsed, setSidebarCollapsed] = useState(
+    [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
       sidebarDrawer() || readLocal(clientStorageKey("cage-sidebar-collapsed"), false),
     ),
-    [browserTabLayout, setBrowserTabLayout] = useState(
+    [browserTabLayout, setBrowserTabLayout] = useState(() =>
       readLocal(clientStorageKey("cage-browser-tab-layout"), "horizontal"),
     ),
     [selectedProject, setSelectedProject] = useState(""),
-    [savedTabs, setSavedTabs] = useState(readLocal(clientStorageKey("cage-tab-layout"), {})),
+    [savedTabs, setSavedTabs] = useState(() => readLocal(clientStorageKey("cage-tab-layout"), {})),
     [privateTabMetadata, setPrivateTabMetadata] = useState({}),
     [projectDialog, setProjectDialog] = useState(null),
     [rename, setRename] = useState(null),
@@ -208,14 +209,21 @@ function App() {
   const nativeGuestLabel = {macos: "macOS", "windows-11": "Windows", "windows-remote": "Windows 云端"}[system];
   const { active } = layout;
   const setActive = id => setLayout(previous => focusTab(previous, id));
-  const rememberTerminalFocus = value => {
+  const cancelSessionOpen = () => {
     const request = sessionOpenRequest.current;
-    if (request?.recovery) request.controller.abort();
+    if (!request) return;
+    sessionOpenRequest.current = null;
+    request.controller.abort();
+    setOpeningSession("");
+  };
+  const rememberTerminalFocus = value => {
+    if (sessionOpenRequest.current?.recovery) cancelSessionOpen();
     terminalFocus.current = value;
     writeTerminalFocus(focusKey, value);
     setTerminalRecoveryNotice("");
   };
   const goHome = () => {
+    cancelSessionOpen();
     rememberTerminalFocus(null);
     setHome(true);
   };
@@ -473,8 +481,8 @@ function App() {
   useEffect(() => {
     if (audio.error) setToast(audio.error);
   }, [audio.error]);
-  const groups = projectGroups(status);
-  const projects = groups.map(group => group.workspace);
+  const groups = React.useMemo(() => projectGroups(status), [status?.project_groups, status?.projects]);
+  const projects = React.useMemo(() => groups.map(group => group.workspace), [groups]);
   const selectedWorkspace = selectedProject || status?.workspace;
   const workspace = groups.find(group => group.folders.includes(selectedWorkspace))?.workspace || selectedWorkspace;
   const contentWorkspace =
@@ -533,7 +541,7 @@ function App() {
     clipboardRef.current?.setVisible?.(windowVisible);
   }, [windowVisible]);
   const desktopFiles = useDesktopFiles(Boolean(status?.ready && desktopAvailable), notify, desktopOpen && !settingsOpen && !managementPage && !storageRecovery && windowVisible, windowVisible);
-  const downloads = [...(browser.downloads || []), ...desktopFiles.downloads];
+  const downloads = React.useMemo(() => [...(browser.downloads || []), ...desktopFiles.downloads], [browser.downloads, desktopFiles.downloads]);
   useDownloadNotifications(downloads, notify, Boolean(browser.uploads?.length || desktopFiles.uploads.length));
   const refreshSettings = async () => {
     const results = await Promise.allSettled([api("/settings"), api("/proxy")]);
@@ -562,6 +570,7 @@ function App() {
     setTimeout(reveal, 0);
   };
   const select = async (id, focusContent = true) => {
+    cancelSessionOpen();
     setTailnetLogin(null);
     setManagementPage("");
     const tab = tabs.find((t) => t.id === id);
@@ -639,6 +648,7 @@ function App() {
       notify("此 Windows 云端环境的浏览器尚未接通。当前可使用隔离 PowerShell 终端。");
       return null;
     }
+    cancelSessionOpen();
     setTailnetLogin(null);
     browserDismissed.current = false;
     const result = await action("/browser/new", { url, incognito });
@@ -1031,6 +1041,7 @@ function App() {
     setLayout(previous => renamePendingLayout(previous, placeholder, tab.id));
   };
   const openTerminalTab = tab => {
+    if (tab.pending) cancelSessionOpen();
     rememberTerminalFocus(terminalFocusFor(tab));
     setTailnetLogin(null);
     setManagementPage("");
@@ -1048,7 +1059,11 @@ function App() {
   };
   // Resolves the error text when the session could not be opened.
   const openSessionTerminal = async (session, recovery = null) => {
-    if (!recovery) rememberTerminalFocus(null);
+    if (sessionOpenRequest.current?.id === session.id) return "";
+    if (!recovery) {
+      cancelSessionOpen();
+      rememberTerminalFocus(null);
+    }
     const codex = isCodexSession(session);
     if (!recovery && codex) {
       // Codex rows stay clickable while another device writes: read-only then.
@@ -1056,7 +1071,6 @@ function App() {
       if (choice.action === "focus") { void select(choice.tabId); return ""; }
       if (choice.action === "readonly") { showSessionPane(session); return ""; }
     } else if (session.running) return "";
-    if (sessionOpenRequest.current?.id === session.id) return "";
     sessionOpenRequest.current?.controller.abort();
     const controller = new AbortController();
     const request = { id: session.id, controller, recovery };
@@ -1370,12 +1384,13 @@ function App() {
           if (!supportsBrowser) setBrowserError("");
           terminalPolls++;
           const readTerminals = terminalListDue({ force, cached: Boolean(terminalItems), revision: next.terminals_revision, lastRevision: terminalRevision, polls: terminalPolls });
+          const beforeRead = browserSnapshot.current;
           const [browserResult, fetched] = await Promise.all([
             fetchBrowser ? api("/browser/tabs").then(result => {
               if (live) setBrowserError("");
               return result;
             }).catch(error => {
-              if (live) setBrowserError(next.guest_system === "macos" ? "请在环境设置中同步 macOS 组件，并确认已登录客机图形账户。" : error.message);
+              if (live && browserSnapshot.current === beforeRead) setBrowserError(next.guest_system === "macos" ? "请在环境设置中同步 macOS 组件，并确认已登录客机图形账户。" : error.message);
               return null;
             }) : null,
             readTerminals ? api("/terminals") : null,
@@ -1387,9 +1402,8 @@ function App() {
             terminalPolls = 0;
           }
           const t = terminalItems;
-          const b = supportsBrowser ? browserResult || browserSnapshot.current : { tabs: [] };
-          const legacyMetadata = readLocal(clientStorageKey("cage-tab-layout"), {})[next.environment_identity_directory || next.environment_directory || next.workspace] || {};
-          for (const item of t) {
+          const legacyMetadata = fetched && readLocal(clientStorageKey("cage-tab-layout"), {})[next.environment_identity_directory || next.environment_directory || next.workspace] || {};
+          for (const item of fetched || []) {
             const saved = legacyMetadata["terminal:" + item.id];
             if (!item.cli_session_id || item.metadata_set || !saved || (!saved.title && !saved.pinned)) continue;
             try {
@@ -1400,6 +1414,9 @@ function App() {
             } catch { /* Keep the existing local label until the host accepts it. */ }
           }
           if (!live) return;
+          // An event can arrive during either the tab read or the metadata writes.
+          const b = !supportsBrowser ? { tabs: [] }
+            : browserSnapshot.current === beforeRead && browserResult ? browserResult : browserSnapshot.current;
           browserSnapshot.current = b;
           setBrowser(previous => keepSame(previous, b));
           const all = [
@@ -1412,15 +1429,7 @@ function App() {
               kind: "terminal",
             })),
           ];
-          setTabs((previous) => {
-            const map = new Map(all.map((item) => [item.id, item]));
-            return reuseItems(previous, [
-              ...previous
-                .filter((item) => map.has(item.id) || item.pending)
-                .map((item) => map.get(item.id) || item),
-              ...all.filter((item) => !previous.some((p) => p.id === item.id)),
-            ]);
-          });
+          setTabs(previous => reconcileTabs(previous, all));
           const focused = terminalFocus.current;
           if (fetched && focused?.terminal) {
             const recovery = terminalFocusAction(focused, t);
@@ -1561,16 +1570,8 @@ function App() {
         setLayout({ active: survivor });
       }
       browserSnapshot.current = b;
-      setBrowser((previous) => ({ ...previous, ...b }));
-      setTabs((previous) => {
-        const map = new Map(b.tabs.map((t) => [t.id, t]));
-        return [
-          ...previous
-            .filter((t) => t.kind === "terminal" || map.has(t.id))
-            .map((t) => map.get(t.id) || t),
-          ...b.tabs.filter((t) => !previous.some((p) => p.id === t.id)),
-        ];
-      });
+      setBrowser(previous => keepSame(previous, { ...previous, ...b }));
+      setTabs(previous => reconcileTabs(previous, b.tabs, true));
       const focusLogin = b.focus && b.tabs.some(tab => tab.native_window && tab.login);
       if (focusLogin) browserDismissed.current = false;
       if (!browserDismissed.current && b.active && b.focus) {
@@ -1971,7 +1972,10 @@ function App() {
     const currentPrivateIDs = new Set(tabs.filter(tab => tab.incognito).map(tab => tab.id));
     const privateIDs = new Set([...currentPrivateIDs, ...Object.keys(privateTabMetadata[tabLayoutKey] || {}).filter(id => id !== "order" && id !== "sessionOrder")]);
     const persistent = Object.fromEntries(Object.entries(next).filter(([id]) => !privateIDs.has(id)));
-    if (next.order) persistent.order = next.order.filter(id => !privateIDs.has(id) && tabs.some(tab => tab.id === id));
+    if (next.order) {
+      const present = new Set(tabs.map(tab => tab.id));
+      persistent.order = next.order.filter(id => !privateIDs.has(id) && present.has(id));
+    }
     setPrivateTabMetadata(previous => ({ ...previous, [tabLayoutKey]: {
       ...Object.fromEntries(Object.entries(next).filter(([id]) => currentPrivateIDs.has(id))),
       ...(next.order ? { order: next.order } : {}),

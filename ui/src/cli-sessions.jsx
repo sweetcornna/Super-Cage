@@ -3,12 +3,13 @@ import { Folder, ListFilter, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
 import { ProviderMark } from "./provider-mark";
+import { reuseItems } from "./poll-state.mjs";
 import { createSessionList } from "./session-list.mjs";
 import { isCodexSession, purgeCopy, selectionProvider, sessionListPath } from "./session-provider.mjs";
 import { useWindowVisibility } from "./window-visibility";
 import "./cli-sessions.css";
 
-export const desktopSessionRequest = (path, options = {}) => api("/cli" + path, options.body);
+export const desktopSessionRequest = (path, options = {}) => api("/cli" + path, options.body, undefined, {}, { signal: options.signal });
 export const sessionsChanged = () => window.dispatchEvent(new Event("cage-cli-sessions-changed"));
 const archiveDate = new Intl.DateTimeFormat("zh-CN", {year:"numeric",month:"long",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false});
 const projectLabel = path => path.replaceAll("\\", "/").split("/").filter(Boolean).at(-1) || path;
@@ -83,23 +84,24 @@ export function ArchivedSessions({ request = desktopSessionRequest, ready, onRes
   const [progress, setProgress] = useState(null);
   useEffect(() => {
     if (busy || !windowVisible) return;
-    let live = true, timer;
+    const controller = new AbortController();
+    let timer;
     const load = async () => {
       try {
         // The desktop asks for Codex rows; the phone lists both already, and an
         // older phone link may refuse parameters it does not know.
         const result = await request(request === desktopSessionRequest
-          ? sessionListPath({ archived: true, providers: windowProviders }).replace(/^\/api\/cli/, "") : "/sessions?archived=true");
-        if (live) {
+          ? sessionListPath({ archived: true, providers: windowProviders }).replace(/^\/api\/cli/, "") : "/sessions?archived=true", { signal: controller.signal });
+        if (!controller.signal.aborted) {
           const list = result.sessions || [];
-          setSessions(list); setReadError(result.notice || "");
+          setSessions(previous => previous ? reuseItems(previous, list) : list); setReadError(result.notice || "");
           setSelected(previous => previous.size ? new Set(list.filter(item => previous.has(item.id)).map(item => item.id)) : previous);
         }
-      } catch (error) { if (live) setReadError(error.message); }
-      if (live) timer = setTimeout(load, 5000);
+      } catch (error) { if (!controller.signal.aborted) setReadError(error.message); }
+      if (!controller.signal.aborted) timer = setTimeout(load, 5000);
     };
     void load();
-    return () => { live = false; clearTimeout(timer); };
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [request, revision, busy, windowVisible]);
   const change = async (items, operation) => {
     if (busy) return;
