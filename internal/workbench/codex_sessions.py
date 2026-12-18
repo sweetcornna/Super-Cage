@@ -4,6 +4,7 @@ import calendar
 import contextlib
 import fcntl
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
@@ -257,7 +258,7 @@ def unreadable_recovery(connection, thread, home, users):
         if supervising(connection) is not False:
             raise ValueError(STATE_UNREADABLE_BUSY)
         if thread:
-            held = find_rollout(home, thread) or compressed_path(home, thread)
+            held = find_rollout(home, thread) or find_rollout(home, thread, COMPRESSED)
             if held is not None and foreign(held, thread, users, set()):
                 raise ValueError(STATE_UNREADABLE_BUSY)
         else:
@@ -398,7 +399,7 @@ def settle_lease(connection, state, users):
     claimed = {claimed_thread(key, value) for key, value in all_states(connection).items()} - {""}
     files, threads = users
     found = set()
-    for mtime, path, _ in rollouts(home)[:LISTED]:
+    for mtime, path, _ in rollouts(home):
         if mtime < since:
             continue
         try:
@@ -483,48 +484,39 @@ def foreign(path, thread, users, groups):
     return result
 
 
-def rollouts(home):
-    """Rollout files of one Codex home, newest first. Symlinks are never followed."""
+def rollout_files(home, pattern=ROLLOUT, thread=None):
+    """Use the same non-symlink directory walk for discovery and direct access."""
+    if (home / "sessions").is_symlink():
+        return
+
     def children(folder, pattern):
         try:
             with os.scandir(folder) as entries:
                 return [Path(entry.path) for entry in entries if entry.is_dir(follow_symlinks=False) and re.fullmatch(pattern, entry.name)]
         except OSError:
             return []
-    found = []
     for year in children(home / "sessions", r"\d{4}"):
         for month in children(year, r"\d{2}"):
             for day in children(month, r"\d{2}"):
                 try:
                     with os.scandir(day) as entries:
                         for entry in entries:
-                            match = ROLLOUT.fullmatch(entry.name)
-                            if match and entry.is_file(follow_symlinks=False):
-                                found.append((entry.stat(follow_symlinks=False).st_mtime, str(entry.path), match.group(1)))
+                            if thread and thread not in entry.name:
+                                continue
+                            match = pattern.fullmatch(entry.name)
+                            if match and (not thread or match.group(1) == thread) and entry.is_file(follow_symlinks=False):
+                                yield entry.stat(follow_symlinks=False).st_mtime, entry.path, match.group(1)
                 except OSError:
                     continue
-    found.sort(reverse=True)
-    return [(mtime, Path(path), thread) for mtime, path, thread in found]
 
 
-def find_rollout(home, thread):
-    folder = home / "sessions"
-    paths = [path for pattern in ("rollout-*-" + thread + ".jsonl", "rollout-*-" + thread + "_*.jsonl")
-             for path in folder.glob("[0-9]*/[0-9]*/[0-9]*/" + pattern) if path.is_file() and not path.is_symlink() and ROLLOUT.fullmatch(path.name)]
-    return max(paths, key=lambda path: path.stat().st_mtime, default=None)
+def rollouts(home):
+    return [(mtime, Path(path), thread) for mtime, path, thread in heapq.nlargest(LISTED, rollout_files(home))]
 
 
-def compressed_path(home, thread):
-    """The newest compressed rollout of a thread, which this helper cannot read
-    but the Codex TUI can resume."""
-    folder = home / "sessions"
-    paths = [path for pattern in ("rollout-*-" + thread + ".jsonl.zst", "rollout-*-" + thread + "_*.jsonl.zst")
-             for path in folder.glob("[0-9]*/[0-9]*/[0-9]*/" + pattern) if COMPRESSED.fullmatch(path.name) and not path.is_symlink()]
-    return max(paths, key=lambda path: path.stat().st_mtime, default=None)
-
-
-def compressed_rollout(home, thread):
-    return compressed_path(home, thread) is not None
+def find_rollout(home, thread, pattern=ROLLOUT):
+    newest = max(rollout_files(home, pattern, thread), default=None)
+    return Path(newest[1]) if newest else None
 
 
 def texts(content, kinds):
@@ -735,7 +727,7 @@ def transcript(path, thread):
             source, text = prompt
             last = turns[-1] if turns else None
             # Codex records one input as a response item and as an event.
-            if last and source not in last["_sources"] and last["_key"] == prompt_key(text) and not last["text"] and not last.get("tools"):
+            if last and not last.get("_done") and source not in last["_sources"] and last["_key"] == prompt_key(text) and not last["text"] and not last.get("tools"):
                 last["_sources"].add(source)
                 continue
             turns.append({"id": turn_id(thread, position), "prompt": clip(text, PROMPT_LIMIT), "text": "", "status": "completed",
@@ -867,12 +859,15 @@ def view(request):
         leases = ([lease] if lease else []) + (desktop_leases(thread, account, path, all_states(connection)) if thread else [])
         desktop = bool(leases)
         groups = ({run["pid"]} if ours and run.get("pid") else set()) | {item["pgid"] for item in leases if item.get("pgid")}
-        held = path or (compressed_path(home, thread) if thread else None)
+        held = path or (find_rollout(home, thread, COMPRESSED) if thread else None)
         tui = foreign(held, thread, users, groups) if held else set()
         tui = {pid for pid in tui if not any(lease_member(item, pid) for item in leases)}
         claimed = set()
+        # A pending receipt appended below is not a transcript entry and
+        # cannot acknowledge another message at the same offset.
+        recorded = turns.copy()
         for sent in state.get("sent", []):
-            match = next((turn for turn in turns if id(turn) not in claimed and turn["_offset"] >= sent["offset"] and turn["_key"] == sent["key"]), None)
+            match = next((turn for turn in recorded if id(turn) not in claimed and turn["_offset"] >= sent["offset"] and turn["_key"] == sent["key"]), None)
             if match:
                 claimed.add(id(match))
                 match["id"] = sent["id"]
@@ -894,7 +889,7 @@ def view(request):
                 elif run.get("exit_code") not in (None, 0):
                     last["status"], last["error"] = "failed", run_failure(ROOT / connection, run)
         notice = ""
-        compressed = bool(thread and path is None and compressed_rollout(home, thread))
+        compressed = path is None and held is not None
         if not readable:
             notice = STATE_UNREADABLE
         elif desktop:
@@ -931,12 +926,15 @@ def view(request):
 
 
 def cached_head(path, index, fresh):
-    key, size = str(path), path.stat().st_size
+    key, info = str(path), path.stat()
+    identity = [info.st_dev, info.st_ino]
     entry = index.get(key)
-    # A rollout only grows. Re-read the head only while it lacks a title.
-    if not isinstance(entry, dict) or (entry.get("skip") or not entry.get("title")) and entry.get("size") != size:
+    # Append-only growth keeps the original title. A replaced or truncated
+    # rollout must supply its own workspace, thread and title.
+    if (not isinstance(entry, dict) or entry.get("identity") != identity or info.st_size < entry["size"]
+            or not entry.get("title") and info.st_size != entry["size"]):
         meta = head(path)
-        entry = {"size": size, **(meta or {"skip": True})}
+        entry = {"identity": identity, "size": info.st_size, **(meta or {"skip": True})}
     fresh[key] = entry
     return None if entry.get("skip") else entry
 
@@ -960,6 +958,12 @@ def discover(request):
     runs = {state["run"]["pid"] for key, state in states.items() if alive(state.get("run"), key) and state["run"].get("pid")}
     claimed = {claimed_thread(key, state) for key, state in states.items()} - {""}
     unbound = [lease for lease in leases.values() if not lease.get("thread")]
+    # Index once per listing. Preserve the first claimant when older
+    # connection records refer to the same account and thread.
+    connections = {}
+    for key, state in states.items():
+        if state.get("thread_id"):
+            connections.setdefault((state.get("account", "default"), state["thread_id"]), (key, state))
     index = read_json(ROOT / "index.json", {}) or {}
     fresh, sessions, listed = {}, [], set()
     for account in accounts:
@@ -967,7 +971,7 @@ def discover(request):
             home = codex_home(account)
         except ValueError:
             continue
-        for mtime, path, _ in rollouts(home)[:LISTED]:
+        for mtime, path, _ in rollouts(home):
             try:
                 meta = cached_head(path, index, fresh)
             except OSError:
@@ -980,8 +984,7 @@ def discover(request):
             # for it that the phone could write to.
             if thread not in claimed and any((lease.get("account") or "default") == account and candidate(meta, meta.get("created") or mtime, lease) for lease in unbound):
                 continue
-            connection, state = next(((key, value) for key, value in states.items()
-                                      if value.get("thread_id") == thread and value.get("account", "default") == account), ("", {}))
+            connection, state = connections.get((account, thread), ("", {}))
             run = state.get("run") or {}
             ours = connection and alive(run, connection)
             holders = [lease for lease in leases.values() if lease.get("thread") == thread and (lease.get("account") or "default") == account]
@@ -1417,7 +1420,7 @@ def admit_tui(connection, state, users, lease_id, account, home, thread, cwd, st
     others = all_states(connection)
     if thread:
         path = find_rollout(home, thread)
-        packed = None if path else compressed_path(home, thread)
+        packed = None if path else find_rollout(home, thread, COMPRESSED)
         if path is None and packed is None:
             raise ValueError("未找到这段 Codex 会话的历史，可能已在电脑上删除。")
         if phone_turns(thread, others):

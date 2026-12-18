@@ -160,7 +160,11 @@ class Tasks:
         self.entries[key] = entry
         if len(self.entries) > TASK_LIMIT:
             ended = next((name for name, item in self.entries.items() if item["state"] != "running"), None)
-            self.entries.pop(ended or next(iter(self.entries)))
+            removed = ended or next(iter(self.entries))
+            task = self.entries.pop(removed).get("_task")
+            self.answered.discard(removed)
+            if self.by_task.get(task) == removed:
+                del self.by_task[task]
 
     def launch(self, block, when):
         key, name = block.get("id"), block.get("name")
@@ -302,7 +306,8 @@ def read_activity(path):
     cached = child_scans.get(str(path))
     if cached is None or cached[0] != identity or cached[1] > info.st_size or info.st_size - cached[1] > CHILD_TAIL:
         start = max(0, info.st_size - CHILD_TAIL)
-        cached = (identity, start, 0, start > 0, None, start == 0)
+        # Keep the preceding newline when a complete row fills the tail.
+        cached = (identity, max(0, start - 1), 0, start > 0, None, start == 0)
     _, offset, calls, partial, shown, aligned = cached
     if offset < info.st_size:
         with open(path, "rb") as stream:
@@ -310,7 +315,7 @@ def read_activity(path):
             data = stream.read(info.st_size - offset)
         if not aligned:
             cut = data.find(b"\n") + 1
-            data, offset = data[cut:], offset + cut
+            data, offset, aligned = data[cut:], offset + cut, cut > 0
         end = data.rfind(b"\n") + 1
         for line in data[:end].split(b"\n"):
             if b'"tool_use"' not in line or b'"assistant"' not in line or b'"api-request' in line:
@@ -319,7 +324,7 @@ def read_activity(path):
                 row = json.loads(line)
             except ValueError:
                 continue
-            if row.get("type") != "assistant" or not isinstance(row.get("message"), dict) or not isinstance(row["message"].get("content"), list):
+            if not isinstance(row, dict) or row.get("type") != "assistant" or not isinstance(row.get("message"), dict) or not isinstance(row["message"].get("content"), list):
                 continue
             for block in row["message"]["content"]:
                 if isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("name"), str) and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", block["name"]):
@@ -329,7 +334,7 @@ def read_activity(path):
         offset += end
     if len(child_scans) > 256:
         child_scans.clear()
-    child_scans[str(path)] = (identity, offset, calls, partial, shown, True)
+    child_scans[str(path)] = (identity, offset, calls, partial, shown, aligned)
     activity = {"calls": calls}
     if partial:
         activity["calls_partial"] = True
@@ -411,7 +416,7 @@ def scanned_tasks(path):
         cached = task_scans.get(str(path))
         if cached is None or cached[0] != identity or cached[1] > info.st_size:
             start = max(0, info.st_size - SCAN_TAIL)
-            cached = [identity, start, Tasks(), start == 0]
+            cached = [identity, max(0, start - 1), Tasks(), start == 0]
         if cached[1] < info.st_size:
             with path.open("rb") as stream:
                 stream.seek(cached[1])
