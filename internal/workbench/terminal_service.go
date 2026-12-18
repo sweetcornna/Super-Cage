@@ -492,9 +492,13 @@ func (m *terminalManager) remove(id string) {
 		// Keep its Claude account reserved until the old PTY has exited.
 		session.close()
 		m.mu.Lock()
-		delete(m.sessions, id)
-		delete(m.kept, id)
-		delete(m.imported, id)
+		// A concurrent close can already have released this ID and a
+		// reattached Herdr viewer can be using it again.
+		if m.sessions[id] == session {
+			delete(m.sessions, id)
+			delete(m.kept, id)
+			delete(m.imported, id)
+		}
 		m.mu.Unlock()
 	}
 }

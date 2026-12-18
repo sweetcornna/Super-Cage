@@ -3,6 +3,7 @@ package workbench
 import (
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -48,5 +49,55 @@ func TestTerminalSummaryCarriesTheExitCodeOfAnEndedSession(t *testing.T) {
 	close(killed.done)
 	if _, ok := killed.summary()["exit_code"]; ok {
 		t.Fatalf("an unknown status was reported: %+v", killed.summary())
+	}
+}
+
+type outputPTY struct {
+	idlePTY
+	reader *strings.Reader
+}
+
+func (p outputPTY) Read(data []byte) (int, error) { return p.reader.Read(data) }
+
+func BenchmarkTerminalRead(b *testing.B) {
+	data := strings.Repeat("hello\r\n", 64000)
+	reader := strings.NewReader(data)
+	session := newTerminalSession(outputPTY{reader: reader})
+	session.history = make([]byte, 0, terminalHistoryLimit)
+	b.SetBytes(int64(len(data)))
+	b.ReportAllocs()
+	for b.Loop() {
+		reader.Reset(data)
+		session.history = session.history[:0]
+		session.read()
+	}
+}
+
+func TestTerminalRateScanSkipsWindowsTitle(t *testing.T) {
+	var session terminalSession
+	session.appendRateScanBytes([]byte("\x1b]0;C:\\quota exceeded\\project\x1b"))
+	session.appendRateScanBytes([]byte("\\prompt"))
+	if string(session.rateScanBuf) != "prompt" {
+		t.Fatalf("window title leaked into quota scan: %q", session.rateScanBuf)
+	}
+}
+
+func TestTerminalRemovalKeepsReattachedViewer(t *testing.T) {
+	old, next := newTerminalSession(nil), newTerminalSession(nil)
+	manager := terminalManager{sessions: map[string]*terminalSession{"id": old}}
+	done := make(chan struct{})
+	go func() {
+		manager.remove("id")
+		close(done)
+	}()
+	<-old.stopping
+	manager.mu.Lock()
+	manager.sessions["id"] = next
+	manager.imported = map[string]bool{"id": true}
+	manager.mu.Unlock()
+	close(old.done)
+	<-done
+	if manager.get("id") != next || !manager.imported["id"] {
+		t.Fatal("old close removed the new viewer")
 	}
 }
