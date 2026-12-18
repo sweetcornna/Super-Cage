@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../guest-clipboard-windows/WindowsEditorPreferences.cs" Link="WindowsEditorPreferences.cs" />
+    <Compile Include="../../guest-clipboard-windows/WindowsFilePublication.cs" Link="WindowsFilePublication.cs" />
   </ItemGroup>
 </Project>

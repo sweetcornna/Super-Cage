@@ -22,7 +22,8 @@ internal static class WindowsFilePublication
             {
                 var code=error.HResult&0xffff;
                 if(code is not (5 or 32) || elapsed.Elapsed>=TimeSpan.FromSeconds(2))throw;
-                await Task.Delay(25,token);
+                // The editor and system settings writers wait synchronously.
+                await Task.Delay(25,token).ConfigureAwait(false);
             }
         }
     }
