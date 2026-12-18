@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -91,6 +92,7 @@ func (s *Server) newTerminal(w http.ResponseWriter, r *http.Request) {
 		}
 		input.codexSession = kinds.codex
 	}
+	input.requestContext = r.Context()
 	session, err := s.createTerminal(input)
 	if err != nil {
 		terminalFailure(w, err)
@@ -116,7 +118,7 @@ func terminalFailure(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) closeTerminal(w http.ResponseWriter, r *http.Request) {
-	if err := s.closeTerminalID(r.PathValue("id")); err != nil {
+	if err := s.closeTerminalID(r.Context(), r.PathValue("id")); err != nil {
 		requestError(w, err)
 		return
 	}
@@ -126,7 +128,7 @@ func (s *Server) closeTerminal(w http.ResponseWriter, r *http.Request) {
 // A terminal sharing a Claude Code session is archived with its session;
 // any other terminal ends and is removed. A Herdr terminal ends in hc too
 // (kill, then rm): closing is the user's word, a dropped viewer is not.
-func (s *Server) closeTerminalID(id string) error {
+func (s *Server) closeTerminalID(ctx context.Context, id string) error {
 	terminal := s.terminals.get(id)
 	if terminal != nil {
 		summary := terminal.summary()
@@ -134,17 +136,17 @@ func (s *Server) closeTerminalID(id string) error {
 			// A bound Codex terminal ends with its Codex; closing what is left
 			// of it only removes the tab. Closing a live one archives.
 			if summary["kind"] == "codex" && summary["closed"] == true {
-				if err := s.dismissTerminalRecovery(shared, id); err != nil {
+				if err := s.dismissTerminalRecovery(ctx, shared, id); err != nil {
 					return err
 				}
 				s.terminals.remove(id)
 				return nil
 			}
-			return s.setSessionArchived(shared, true, nil)
+			return s.setSessionArchived(shared, true, false, ctx)
 		}
 	}
 	if terminal == nil {
-		if err := s.dismissDetachedTerminalRecovery(id); err != nil {
+		if err := s.dismissDetachedTerminalRecovery(ctx, id); err != nil {
 			return err
 		}
 	}

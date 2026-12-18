@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -148,5 +149,24 @@ func TestProjectGroupsCannotTakeAnotherNamedProjectsFolders(t *testing.T) {
 	groups, _ := s.projectGroups()
 	if len(groups) != 1 || groups[0].Name != "first" {
 		t.Fatal("failed save modified groups", groups)
+	}
+}
+
+func BenchmarkProjectGroups(b *testing.B) {
+	s := &Server{profile: b.TempDir()}
+	var saved sharedProjects
+	for i := range 512 {
+		name := fmt.Sprintf("workspace/%03d", i)
+		saved.Paths = append(saved.Paths, name)
+		saved.Groups = append(saved.Groups, projectGroup{Workspace: name, Folders: []string{name}})
+	}
+	if err := writePrivate(filepath.Join(s.profile, "projects.json"), saved); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if groups, err := s.projectGroups(); err != nil || len(groups) != 512 {
+			b.Fatal(len(groups), err)
+		}
 	}
 }

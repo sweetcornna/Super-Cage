@@ -59,7 +59,7 @@ func TestWorkbenchRecoveryRequiresNativeHistoryAndKeepsTerminalID(t *testing.T) 
 		t.Fatalf("recovery started a second writer: %v", err)
 	}
 	s.terminals.remove(terminalID)
-	if err := s.closeTerminalID(terminalID); err != nil {
+	if err := s.closeTerminalID(nil, terminalID); err != nil {
 		t.Fatal(err)
 	}
 	w := request(s, "POST", "/api/cli/sessions/"+row.ID+"/open", s.origin, `{"recover_terminal_id":"`+terminalID+`"}`, true)

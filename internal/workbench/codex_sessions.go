@@ -279,7 +279,9 @@ func (s *Server) discoverCodexConversations(ctx context.Context, paths []string)
 	if !s.codexGuestSupported() {
 		return nil
 	}
-	s.conversationMu.Lock()
+	if err := s.conversationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.conversationMu.Unlock()
 	s.mu.Lock()
 	ready := s.ready && !s.closing

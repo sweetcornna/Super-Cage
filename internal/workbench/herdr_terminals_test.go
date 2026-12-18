@@ -62,7 +62,7 @@ func TestHerdrCloseDoesNotReattachWhenTheGuestHasNotClosedYet(t *testing.T) {
 	s.rememberHerdrTerminal(id, herdrRecord{Name: herdrTerminalName(id), Title: "已手动关闭", Kind: "shell"})
 	g.list = `{"running":true,"terminals":[{"address":"t2","name":"cage-0123456789abcdef"}]}`
 	g.closeReply = `{"closed":false,"running":true}`
-	if err := s.closeTerminalID(id); err != nil {
+	if err := s.closeTerminalID(nil, id); err != nil {
 		t.Fatal(err)
 	}
 	record, ok := s.herdrRecord(id)
@@ -257,7 +257,7 @@ func TestHerdrCloseEndsTheHcTerminal(t *testing.T) {
 	}
 	// A plain terminal id that is no Herdr terminal never reaches the guest.
 	before := g.count("herdr-close")
-	_ = s.closeTerminalID("ffffffffffffffff")
+	_ = s.closeTerminalID(nil, "ffffffffffffffff")
 	if g.count("herdr-close") != before {
 		t.Fatal("closing an unknown terminal asked hc to end something")
 	}

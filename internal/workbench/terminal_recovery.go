@@ -67,8 +67,10 @@ func (input terminalRequest) setupRecoveredTerminal(session *terminalSession, _ 
 
 // An ended Codex terminal can be dismissed without archiving its conversation.
 // Preserve that choice independently of terminal state or a client's cache.
-func (s *Server) dismissTerminalRecovery(id, terminal string) error {
-	s.op.Lock()
+func (s *Server) dismissTerminalRecovery(ctx context.Context, id, terminal string) error {
+	if err := s.op.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.op.Unlock()
 	m := &s.mobileCLI
 	m.mu.Lock()
@@ -86,11 +88,13 @@ func (s *Server) dismissTerminalRecovery(id, terminal string) error {
 
 // A close can arrive from a viewer that still knows the terminal while the
 // replacement controller has not attached it yet.
-func (s *Server) dismissDetachedTerminalRecovery(terminal string) error {
+func (s *Server) dismissDetachedTerminalRecovery(ctx context.Context, terminal string) error {
 	if !mobileTerminalID.MatchString(terminal) {
 		return nil
 	}
-	s.op.Lock()
+	if err := s.op.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.op.Unlock()
 	m := &s.mobileCLI
 	m.mu.Lock()
@@ -158,7 +162,9 @@ func (s *Server) restoreWorkbenchSessions(ctx context.Context) error {
 }
 
 func (s *Server) restoreWorkbenchTerminal(ctx context.Context, id string) error {
-	s.mobileConnectMu.Lock()
+	if err := s.mobileConnectMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.mobileConnectMu.Unlock()
 	m := &s.mobileCLI
 	m.mu.Lock()

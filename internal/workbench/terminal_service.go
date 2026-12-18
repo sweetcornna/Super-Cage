@@ -492,9 +492,13 @@ func (m *terminalManager) remove(id string) {
 		// Keep its Claude account reserved until the old PTY has exited.
 		session.close()
 		m.mu.Lock()
-		delete(m.sessions, id)
-		delete(m.kept, id)
-		delete(m.imported, id)
+		// A concurrent close can already have released this ID and a
+		// reattached Herdr viewer can be using it again.
+		if m.sessions[id] == session {
+			delete(m.sessions, id)
+			delete(m.kept, id)
+			delete(m.imported, id)
+		}
 		m.mu.Unlock()
 	}
 }
@@ -525,8 +529,8 @@ func (m *terminalManager) close() {
 
 func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		if !s.op.TryLock() {
-			return nil, errTerminalBusy
+		if err := s.op.LockContext(input.requestContext); err != nil {
+			return nil, err
 		}
 		session, err := s.createTerminalLocked(input)
 		s.op.Unlock()
