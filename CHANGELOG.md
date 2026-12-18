@@ -1,0 +1,120 @@
+# Super Cage 更新日志
+
+这里记录影响使用、部署和升级的改动。格式参考 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)，版本采用[语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。当前处于 `0.x` 开发阶段，升级前请留意兼容性和客机组件要求。
+
+日期取自 [GitHub Releases](https://github.com/sweetcornna/Super-Cage/releases) 的公开发布时间（UTC）。点击版本号查看完整代码差异，点击发布说明查看安装包、校验文件和更多细节。早于 0.1.35 的记录见[历次发布](https://github.com/sweetcornna/Super-Cage/releases)。
+
+## [Unreleased]
+
+### 新增 (Added)
+
+- 开发版可让 Mihomo 在一份订阅或全部来源中自动选择低延迟出口。需要固定住宅出口时，可只让中转组按延迟或可用顺序切换。[配置方法](docs/guide/network.md#整份最低延迟) · [#74](https://github.com/sweetcornna/Super-Cage/issues/74)
+
+### 变更 (Changed)
+
+- 反馈问题或提出建议时，可直接选择 iOS 或 Android。涉及安全漏洞时，Issue 选择页会引导你私下报告。
+
+### 修复 (Fixed)
+
+- Windows 环境就绪后，打开会话或新建终端遇到其他操作占用时会排队等待，减少反复出现的“环境正在执行其他操作”提示。[#71](https://github.com/sweetcornna/Super-Cage/issues/71)
+
+### 性能优化 (Performance)
+
+- 工作台刷新状态时只读取一次项目授权列表。手机刷新会话列表时复用没有变化的会话，减少重复处理。
+
+### 安全 (Security)
+
+- 加强联网授权与当前环境配置的核对。停止控制服务后，迟到的检查结果无法重新放行外网。
+
+<!-- 如需迁移、重启或更新客机组件，添加“### 破坏性变更与升级注意 (Breaking / Upgrade Notes)”。 -->
+
+## [0.1.39] - 2026-12-12
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.39) · [#72](https://github.com/sweetcornna/Super-Cage/pull/72)
+
+### 修复 (Fixed)
+
+- 手机批量上传会排队，取消后释放名额。同秒上传的同名附件可分别保存，切换项目时目录和附件不再串到其他项目。
+- 手机创建会话失败后保留输入和附件。只加载部分会话历史时会提示截断，长文本预览不再截断半个汉字。
+- 修复归档确认时选中项错位、SSH 正常退出后偶尔遗留终端，以及复制路径末尾带斜线的文件夹失败的问题。
+
+### 性能优化 (Performance)
+
+- 加快 Claude 和 Codex 长会话的读取，减少整理项目、会话与大目录时的重复计算。
+
+### 破坏性变更与升级注意 (Breaking / Upgrade Notes)
+
+- 如提示“更新环境组件”，请按提示完成。[本轮验证](https://github.com/sweetcornna/Super-Cage/blob/v0.1.39/STATUS.md)覆盖 Linux amd64、浏览器和 Windows 静态检查，未在 Windows、macOS 或手机真机上复验。
+
+## [0.1.38] - 2026-12-07
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.38)
+
+### 修复 (Fixed)
+
+- 修复 Claude 额度手动刷新提示成功却仍显示旧读数，以及客机繁忙时查询超时的问题。[#63](https://github.com/sweetcornna/Super-Cage/issues/63) · [#68](https://github.com/sweetcornna/Super-Cage/pull/68)
+- 修复 Android 手机配对后工作台黑屏的问题。[#40](https://github.com/sweetcornna/Super-Cage/issues/40) · [#69](https://github.com/sweetcornna/Super-Cage/pull/69)
+
+### 性能优化 (Performance)
+
+- Android 配对扫码改用最高 1080p 预览和后台识别，电脑端二维码缩放更清晰。扫码速度经过离线测量和模拟器验证，未在一加 13 真机复测。
+
+### 破坏性变更与升级注意 (Breaking / Upgrade Notes)
+
+- 升级后请按提示点击“更新环境组件”。完成前无法查询订阅额度。
+
+## [0.1.37] - 2026-12-07
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.37) · [#66](https://github.com/sweetcornna/Super-Cage/pull/66)
+
+### 变更 (Changed)
+
+- 桌面版自动分配资源时，默认把主机一半的内存和 CPU 分给客机，给主机应用留出余量。下次启动环境时生效，手动设置和可选范围保持不变。
+
+### 性能优化 (Performance)
+
+- 客机按需分步增加内存，回收时参考最近五分钟的峰值，减少连续构建时的频繁调整。已用模拟负载验证，尚未在真机测量卡顿和换页。
+
+## [0.1.36] - 2026-12-04
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.36) · [#64](https://github.com/sweetcornna/Super-Cage/pull/64)
+
+### 变更 (Changed)
+
+- Windows 10 主机最低版本从 22H2 降至 1809。运行原生 Windows 11 客机仍需 Windows 11 和完整 Hyper-V。
+
+### 修复 (Fixed)
+
+- 修复在客机浏览器登录 Google 时提示“此浏览器或应用可能不安全”的问题。
+- 修复 Windows 终端输入中文时丢字、远程视图切回后失焦和微软拼音全半角设置被更改等问题。
+
+### 破坏性变更与升级注意 (Breaking / Upgrade Notes)
+
+- 按提示更新环境组件，浏览器登录修复才会生效。Windows 10 1809–1909 上的虚拟机启动和微软拼音完整输入流程仍待真机确认。
+
+## [0.1.35] - 2026-12-01
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.35)
+
+### 新增 (Added)
+
+- Windows 版支持在应用内下载并安装后续版本。[#61](https://github.com/sweetcornna/Super-Cage/pull/61)
+
+### 修复 (Fixed)
+
+- Windows 安装和卸载时会请求空闲后台服务退出。仍有环境在工作时会提示具体原因，处理后可重试。[#60](https://github.com/sweetcornna/Super-Cage/pull/60)
+
+### 安全 (Security)
+
+- Windows 更新器校验安装包签名和项目固定公钥。自签证书不会加入系统信任库，手动下载时 SmartScreen 仍可能提示未知发布者。
+
+### 破坏性变更与升级注意 (Breaking / Upgrade Notes)
+
+- 从 Windows 0.1.34 或更早版本升级，需先手动下载安装一次。本版用测试程序验证了更新流程，尚未实测正式应用跨版本更新或虚拟机运行中的更新。
+
+[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.39...HEAD
+[0.1.39]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.38...v0.1.39
+[0.1.38]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.37...v0.1.38
+[0.1.37]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.36...v0.1.37
+[0.1.36]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.35...v0.1.36
+[0.1.35]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.34...v0.1.35

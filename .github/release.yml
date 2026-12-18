@@ -1,0 +1,20 @@
+changelog:
+  exclude:
+    labels: [release-prep, skip-changelog]
+  categories:
+    - title: 破坏性变更与升级注意 (Breaking / Upgrade Notes)
+      labels: [breaking, breaking-change]
+    - title: 安全 (Security)
+      labels: [security]
+    - title: 新增 (Added)
+      labels: [enhancement, feat]
+    - title: 变更 (Changed)
+      labels: [changed, change, refactor]
+    - title: 修复 (Fixed)
+      labels: [bug, fix]
+    - title: 性能优化 (Performance)
+      labels: [performance, perf]
+    - title: 文档 (Documentation)
+      labels: [documentation, docs]
+    - title: 其他 (Other)
+      labels: ["*"]
