@@ -91,9 +91,9 @@ enum CageUpdateDecision {
         case abandoned(attempt: String, message: String)
         case failed(String)
     }
-    static let attemptPattern = "^[0-9a-f]{16}$"
-    private static let idPattern = "^[A-Za-z0-9:._-]{1,128}$"
-    private static let releasePattern = "^[0-9a-f]{32}$"
+    static let attemptPattern = #"^[0-9a-f]{16}\z"#
+    private static let idPattern = #"^[A-Za-z0-9:._-]{1,128}\z"#
+    private static let releasePattern = #"^[0-9a-f]{32}\z"#
     /// How long a silent request may wait for the shell; the workbench uses
     /// the same hour.
     static let requestLifetime: TimeInterval = 3600
@@ -233,7 +233,7 @@ struct CageUptimeDeadline {
 enum CageUpdateVersion {
     static func isNewer(_ candidate: String, than current: String) -> Bool {
         func parts(_ text: String) -> ([Int], [String])? {
-            guard text.range(of: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$", options: .regularExpression) != nil else { return nil }
+            guard text.range(of: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?\\z", options: .regularExpression) != nil else { return nil }
             let sections = text.split(separator: "-", maxSplits: 1).map(String.init)
             let numbers = sections[0].split(separator: ".").compactMap { Int($0) }
             guard numbers.count == 3 else { return nil }
@@ -630,13 +630,19 @@ final class CageAppUpdater {
                 let chunk = pipe.fileHandleForReading.availableData
                 if chunk.isEmpty { break }
                 pending.append(chunk)
-                if pending.count > 65536 { process.terminate(); break }
                 while let end = pending.firstIndex(of: 10) {
+                    if pending.distance(from: pending.startIndex, to: end) > 65536 { break }
                     let line = pending.prefix(upTo: end); pending.removeSubrange(...end)
                     guard let value = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
                     last = value
                     var visible = value; visible.removeValue(forKey: "archivePath"); visible.removeValue(forKey: "sha256")
                     DispatchQueue.main.async { if self.generation == operation { self.change(visible) } }
+                }
+                if pending.count > 65536 {
+                    CageUpdateFiles.stop(process)
+                    try? pipe.fileHandleForReading.close()
+                    last = nil
+                    break
                 }
             }
             process.waitUntilExit()
@@ -644,7 +650,9 @@ final class CageAppUpdater {
             DispatchQueue.main.async {
                 if self.worker === process { self.worker = nil }
                 guard self.generation == operation else { return }
-                if process.terminationStatus != 0 {
+                if ["", "checking", "downloading"].contains(result?["phase"] as? String ?? "") {
+                    self.failure("更新请求未完成，请重试")
+                } else if process.terminationStatus != 0 {
                     self.failure(result?["message"] as? String ?? "更新请求未完成，请重试", retryAt: result?["retryAt"] as? String ?? "", code: result?["code"] as? String ?? "transient")
                 } else if !checkOnly, let result, result["phase"] as? String == "downloaded" {
                     self.verifyDownload(result, operation: operation)
@@ -654,9 +662,11 @@ final class CageAppUpdater {
     }
     private func verifyDownload(_ result: [String: Any], operation: Int) {
         guard let path = result["archivePath"] as? String, let hash = result["sha256"] as? String,
-              let version = result["latestVersion"] as? String, hash.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { failure("下载进程返回了无效安装包"); return }
+              let version = result["latestVersion"] as? String, hash.range(of: #"^[0-9a-f]{64}\z"#, options: .regularExpression) != nil else { failure("下载进程返回了无效安装包"); return }
         let archive = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-        guard archive.path.hasPrefix(root.resolvingSymlinksInPath().path + "/download-"), archive.lastPathComponent == "Cage.dmg" else { failure("安装包路径不属于本次私有下载"); return }
+        let download = archive.deletingLastPathComponent()
+        guard download.deletingLastPathComponent().path == root.resolvingSymlinksInPath().path,
+              download.lastPathComponent.hasPrefix("download-"), archive.lastPathComponent == "Cage.dmg" else { failure("安装包路径不属于本次私有下载"); return }
         change(["phase": "verifying", "message": "正在验证 Apple 签名和应用内容", "retryable": false])
         if silentStage != nil { silentStage = "verify" }
         let task = CageUpdateValidation()
@@ -692,6 +702,7 @@ final class CageAppUpdater {
         if silentRequest != nil { silentStage = "prepare" }
         change(["phase": "installing", "message": "正在准备安装更新", "retryable": false])
         let operation = generation
+        let activates = silentRequest == nil
         let task = CageUpdateValidation()
         validationTask = task
         DispatchQueue.global(qos: .userInitiated).async {
@@ -709,7 +720,7 @@ final class CageAppUpdater {
                 _ = try CageUpdateFiles.signingInfo(helper, bundle: false, expectedTeam: prepared.team)
                 let plan = CageUpdatePlan(version: prepared.version, team: prepared.team, target: self.bundleURL.path, candidate: prepared.app.path,
                     backup: prepared.directory.appendingPathComponent("previous.app").path, parentPID: ProcessInfo.processInfo.processIdentifier, resultPath: self.root.appendingPathComponent("last-result.json").path,
-                    activates: self.silentRequest == nil)
+                    activates: activates)
                 let planURL = prepared.directory.appendingPathComponent("install.json")
                 try CageUpdateFiles.write(JSONEncoder().encode(plan), to: planURL)
                 try task.checkCancellation()
@@ -766,7 +777,7 @@ final class CageAppUpdater {
                 try process.run()
                 // Connecting (12 s), the workbench's decision and stop (150 s),
                 // its exit (10 s) and releasing the gateway (10 s) fit inside.
-                let expiration = DispatchWorkItem { if process.isRunning { process.terminate() } }
+                let expiration = DispatchWorkItem { CageUpdateFiles.stop(process) }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 210, execute: expiration)
                 let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit(); expiration.cancel()
                 let outcome = CageUpdateDecision.outcome(data, exitStatus: process.terminationStatus)
@@ -778,6 +789,7 @@ final class CageAppUpdater {
                         // the installer cannot go ahead, say so in the installer's own
                         // result file, so the next workbench restores the environment.
                         guard self.installer?.isRunning == true else {
+                            self.abortInstaller()
                             self.recordAbandoned("安装程序已退出，原应用已保留", version: version, attempt: attempt)
                             self.failure("安装程序已退出，原应用已保留"); self.reconnect(); return
                         }
@@ -875,7 +887,7 @@ final class CageAppUpdater {
                 let process = Process(); process.executableURL = self.cage; process.arguments = arguments
                 let output = Pipe(); process.standardOutput = output; process.standardError = FileHandle.nullDevice
                 try process.run()
-                let expiration = DispatchWorkItem { if process.isRunning { process.terminate() } }
+                let expiration = DispatchWorkItem { CageUpdateFiles.stop(process) }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 180, execute: expiration)
                 let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit(); expiration.cancel()
                 guard data.count <= 16384, let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CageUpdateError("无法确认环境已停止") }
@@ -883,7 +895,7 @@ final class CageAppUpdater {
                     guard !self.waitingForTermination else { return }
                     switch result["status"] as? String {
                     case "prepared" where process.terminationStatus == 0:
-                        guard self.installer?.isRunning == true else { self.failure("安装程序已退出，原应用已保留"); self.reconnect(); return }
+                        guard self.installer?.isRunning == true else { self.abortInstaller(); self.failure("安装程序已退出，原应用已保留"); self.reconnect(); return }
                         do {
                             try self.installerInput?.fileHandleForWriting.write(contentsOf: Data("COMMIT\n".utf8))
                             try self.installerInput?.fileHandleForWriting.close()

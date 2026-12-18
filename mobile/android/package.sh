@@ -40,11 +40,12 @@ cp "$android/licenses/ZXing-LICENSE.txt" "$work/apk/assets/licenses/"
 "$tools/aapt2" compile --dir "$android/res" -o "$work/res.zip"
 "$tools/aapt2" link -o "$work/base.apk" -I "$platform" -A "$mobile_dir/.build/resources" "${manifest_args[@]}" "$work/res.zip"
 zxing="$build/zxing-core-3.5.3.jar"
-if [[ ! -f "$zxing" ]]; then
+zxing_sha=8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82
+if [[ ! -f "$zxing" ]] || ! echo "$zxing_sha  $zxing" | shasum -a 256 --check --status; then
   curl --fail --location --silent --show-error https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o "$work/zxing.jar"
-  cp "$work/zxing.jar" "$zxing"
+  echo "$zxing_sha  $work/zxing.jar" | shasum -a 256 --check --status
+  mv "$work/zxing.jar" "$zxing"
 fi
-echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" | shasum -a 256 --check --status
 bash "$android/fetch-webkit.sh" "$build"
 javac --release 8 -encoding UTF-8 -classpath "$platform:$work/aar/classes.jar:$zxing:$build/webkit-1.14.0.jar:$build/core-1.1.0.jar" -d "$work/classes" "$android"/src/io/github/leexeo/cage/mobile/*.java
 jar cf "$work/app.jar" -C "$work/classes" .

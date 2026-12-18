@@ -574,7 +574,7 @@ internal sealed class ChecksForm : Form
         await Start();
         // As MainWindow.Initialize: the sweep runs before the first navigation.
         var journal = ScienceFrame.Journal(data).Select(item => item.Origin).ToList();
-        await ScienceFrameHost.Sweep(core, data);
+        await ScienceFrameHost.Sweep(core, data, CancellationToken.None);
         record["swept"] = new JsonArray(journal.Where(item => !ScienceFrame.Journal(data).Any(left => left.Origin == item)).Select(item => (JsonNode)item).ToArray());
         await LoadWorkbench("/");
         record["journal_left"] = File.Exists(ScienceFrame.JournalPath(data));

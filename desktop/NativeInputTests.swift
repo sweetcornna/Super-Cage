@@ -65,6 +65,11 @@ enum NativeInputTests {
             precondition(script.contains("\"kind\":\"\(kind)\"") && script.contains("\"code\":\"MetaLeft\""))
             precondition(script.contains("\"metaKey\":\(pressed)") && script.contains("\"repeat\":false"))
         }
+        let leftReleased = CGEvent(keyboardEventSource: nil, virtualKey: 56, keyDown: false)!
+        leftReleased.type = .flagsChanged
+        leftReleased.flags = CGEventFlags(rawValue: CGEventFlags.maskShift.rawValue | 0x00000004) // right Shift
+        input.flagsChanged(with: NSEvent(cgEvent: leftReleased)!)
+        precondition(web.scripts.last!.contains("\"kind\":\"keyup\"") && web.scripts.last!.contains("\"shiftKey\":true"))
         for number in 1...20 {
             let code = MacKeyboard.keyCodes["F\(number)"]!
             let character = String(UnicodeScalar(0xf703 + number)!)

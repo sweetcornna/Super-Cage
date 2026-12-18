@@ -13,7 +13,7 @@ enum UpdatesTests {
     static func main() throws {
         try expect(CageUpdateVersion.isNewer("0.2.0-alpha.10", than: "0.2.0-alpha.9"), "numeric prerelease ordering")
         try expect(CageUpdateVersion.isNewer("0.2.0", than: "0.2.0-alpha.10"), "stable promotion")
-        for invalid in ["0.2.0-alpha.01", "../0.3.0", "1.0", "1.0.0/../../"] {
+        for invalid in ["0.2.0-alpha.01", "../0.3.0", "1.0", "1.0.0/../../", "1.0.0-rc.1\n"] {
             try expect(!CageUpdateVersion.isNewer(invalid, than: "0.1.0"), "invalid version rejected")
         }
         try expect(!CageUpdateVersion.isNewer("0.2.0", than: "0.2.0"), "same version rejected")

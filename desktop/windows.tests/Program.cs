@@ -440,6 +440,7 @@ Check(UpdatePolicy.IsNewer("1.0.0-alpha.beta", "1.0.0-alpha.10"), "text prerelea
 Check(!UpdatePolicy.IsNewer("0.1.0-alpha.01", "0.1.0-alpha.0"), "leading zero accepted");
 Check(!UpdatePolicy.IsNewer("0.1.0-alpha.1", "0.1.0-alpha.1"), "same version accepted");
 Check(!UpdatePolicy.IsNewer("0.1.0-alpha.1", "0.1.0"), "downgrade accepted");
+Check(!UpdatePolicy.IsNewer("0.2.0-rc.1\n", "0.1.0"), "trailing newline accepted");
 Check(!UpdatePolicy.IsNewer("v0.2.0", "0.1.0"), "noncanonical version accepted");
 Check(!UpdatePolicy.IsNewer("0.2.0+metadata", "0.1.0"), "unmatched backend version accepted");
 string Organization(string subject) => UpdatePolicy.PublisherOrganization(new System.Security.Cryptography.X509Certificates.X500DistinguishedName(subject));
@@ -479,14 +480,17 @@ try
     var snapshotSource = Path.Combine(integration, "snapshot source");
     var snapshotTarget = Path.Combine(integration, "snapshot target");
     Directory.CreateDirectory(Path.Combine(snapshotSource, "my-project"));
+    Directory.CreateDirectory(Path.Combine(snapshotSource, "sub", "dir"));
+    File.WriteAllText(Path.Combine(snapshotSource, "sub", "dir", "helper.txt"), "helper");
     File.WriteAllText(Path.Combine(snapshotSource, "program.txt"), "program");
     File.WriteAllText(Path.Combine(snapshotSource, "my-project", "work.txt"), "personal data");
     File.WriteAllText(Path.Combine(snapshotSource, "Cage.install-files.json"), System.Text.Json.JsonSerializer.Serialize(new {
-        version = 1, files = new[] { new { path = "program.txt", sha256 = new string('a', 64) } },
+        version = 1, files = new[] { new { path = "program.txt", sha256 = new string('a', 64) }, new { path = "sub/dir/helper.txt", sha256 = new string('b', 64) } },
     }));
     var copyTree = typeof(UpdateInstaller).GetMethod("CopyTree", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
     copyTree.Invoke(null, [snapshotSource, snapshotTarget]);
     Check(File.ReadAllText(Path.Combine(snapshotTarget, "program.txt")) == "program", "update snapshot missed a declared program file");
+    Check(File.ReadAllText(Path.Combine(snapshotTarget, "sub", "dir", "helper.txt")) == "helper", "snapshot missed a nested program file");
     Check(!Directory.Exists(Path.Combine(snapshotTarget, "my-project")), "update snapshot copied live user data into the program rollback snapshot");
     Check(File.ReadAllText(Path.Combine(snapshotSource, "my-project", "work.txt")) == "personal data", "snapshot changed personal data");
     var nestedSnapshot = Path.Combine(snapshotSource, "updates", "backup");

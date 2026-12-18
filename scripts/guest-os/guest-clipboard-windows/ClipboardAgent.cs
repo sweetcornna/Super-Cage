@@ -291,8 +291,9 @@ internal sealed class ClipboardAgent : Control
             }
             foreach (var copy in copies.Values.ToArray())
             {
+                if (copy.Pinned) continue;
                 var selected = Clipboard.ContainsFileDropList() ? Clipboard.GetFileDropList().Cast<string>().ToArray() : [];
-                if (copy.Pinned || References(selected, copy.Paths) || fileReaders.Values.Any(paths => References(paths, copy.Paths))) continue;
+                if (References(selected, copy.Paths) || fileReaders.Values.Any(paths => References(paths, copy.Paths))) continue;
                 try
                 {
                     await Cache("release", copy.ID);
@@ -392,10 +393,18 @@ internal sealed class ClipboardAgent : Control
         {
             using var child = StartHelper("export");
             using var cancellation = token.Register(() => { try { child.Kill(true); } catch { } });
-            await JsonSerializer.SerializeAsync(child.StandardInput.BaseStream, paths, cancellationToken: token); child.StandardInput.Close();
-            await Protocol.SendFrames(child.StandardOutput.BaseStream, stream, token);
-            await child.WaitForExitAsync(token); SessionGuard.Assert();
-            await Protocol.Write(stream, new() { ["complete"] = child.ExitCode == 0 }, token);
+            try
+            {
+                await JsonSerializer.SerializeAsync(child.StandardInput.BaseStream, paths, cancellationToken: token); child.StandardInput.Close();
+                await Protocol.SendFrames(child.StandardOutput.BaseStream, stream, token);
+                await child.WaitForExitAsync(token); SessionGuard.Assert();
+                await Protocol.Write(stream, new() { ["complete"] = child.ExitCode == 0 }, token);
+            }
+            catch
+            {
+                if (!child.HasExited) { child.Kill(true); await child.WaitForExitAsync(); }
+                throw;
+            }
         }
         finally { await GUI(() => { fileReaders.Remove(reader); CollectCopies(); return true; }); }
     }

@@ -21,18 +21,18 @@ full_name=$ordinary
 /usr/bin/dscl . -create "/Users/$provision" IsHidden 1
 claim=/var/db/cage-install-$ordinary
 if [[ ! -e $claim ]]; then
-    if id $ordinary >/dev/null 2>&1 || [[ -e /Users/$ordinary ]]; then echo 'An existing account uses the Cage guest account name.' >&2; exit 1; fi
+    if id "$ordinary" >/dev/null 2>&1 || [[ -e /Users/$ordinary ]]; then echo 'An existing account uses the Cage guest account name.' >&2; exit 1; fi
     install -m 600 /dev/null "$claim"
 fi
 [[ -f $claim && ! -L $claim && $(stat -f %u "$claim") == 0 ]] || exit 1
-if ! id $ordinary >/dev/null 2>&1; then
+if ! id "$ordinary" >/dev/null 2>&1; then
     [[ ! -e /Users/$ordinary ]] || exit 1
-    printf '%s\n' "$login_password" | /usr/sbin/sysadminctl -addUser $ordinary -fullName "$full_name" -password - -home /Users/$ordinary
-    id $ordinary >/dev/null
-    if [[ ! -e /Users/$ordinary ]]; then /usr/sbin/createhomedir -c -u $ordinary; fi
+    printf '%s\n' "$login_password" | /usr/sbin/sysadminctl -addUser "$ordinary" -fullName "$full_name" -password - -home "/Users/$ordinary"
+    id "$ordinary" >/dev/null
+    if [[ ! -e /Users/$ordinary ]]; then /usr/sbin/createhomedir -c -u "$ordinary"; fi
 fi
-[[ $(dscl . -read /Users/$ordinary NFSHomeDirectory) == "NFSHomeDirectory: /Users/$ordinary" && " $(id -Gn $ordinary) " != *' admin '* ]] || exit 1
-if ! printf '%s\n' "$login_password" | dscl /Local/Default -authonly $ordinary >/dev/null; then
+[[ $(dscl . -read "/Users/$ordinary" NFSHomeDirectory) == "NFSHomeDirectory: /Users/$ordinary" && " $(id -Gn "$ordinary") " != *' admin '* ]] || exit 1
+if ! printf '%s\n' "$login_password" | dscl /Local/Default -authonly "$ordinary" >/dev/null; then
     echo '保存的客机凭据与安装账户不匹配，请核对加密保险箱。' >&2
     exit 1
 fi
@@ -42,9 +42,9 @@ printf '%s\n' "$login_password" | /usr/local/libexec/cage-finish-initial-setup p
 install -m 755 "$kit/configure-macos-session.sh" /usr/local/libexec/cage-configure-session
 printf '%s\n' "$login_password" | /usr/local/libexec/cage-configure-session "$ordinary" "$2"
 unset login_password
-[[ ! -L /Users/$ordinary && $(stat -f %u /Users/$ordinary) == "$(id -u $ordinary)" ]] || exit 1
+[[ ! -L /Users/$ordinary && $(stat -f %u "/Users/$ordinary") == "$(id -u "$ordinary")" ]] || exit 1
 # Account-controlled paths are opened with that account's privileges.
-cat "/Users/$provision/.ssh/authorized_keys" | sudo -Hu $ordinary /bin/sh -ec '
+cat "/Users/$provision/.ssh/authorized_keys" | sudo -Hu "$ordinary" /bin/sh -ec '
     umask 077
     mkdir -p "$HOME/.ssh"
     file="$HOME/.ssh/authorized_keys"
@@ -52,7 +52,7 @@ cat "/Users/$provision/.ssh/authorized_keys" | sudo -Hu $ordinary /bin/sh -ec '
 
 # Clean Apple restores restrict remote login to the guest's SSH access group.
 if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-    /usr/sbin/dseditgroup -o edit -a $ordinary -t user com.apple.access_ssh
+    /usr/sbin/dseditgroup -o edit -a "$ordinary" -t user com.apple.access_ssh
 fi
 cd "$kit"
 bash install-macos-node.sh "$kit/node.tgz"
@@ -123,9 +123,9 @@ install -m 755 register-macos-browser.sh /usr/local/libexec/cage-register-browse
 # Install the user's actual socket-activated LaunchAgent before the first Aqua
 # login. launchd reads it during login, including while Setup Assistant runs.
 cd /
-sudo -Hu $ordinary /usr/local/libexec/cage-register-claude-window --prepare
-sudo -Hu $ordinary /usr/local/libexec/cage-register-clipboard --prepare
-sudo -Hu $ordinary /usr/local/libexec/cage-register-browser --prepare
+sudo -Hu "$ordinary" /usr/local/libexec/cage-register-claude-window --prepare
+sudo -Hu "$ordinary" /usr/local/libexec/cage-register-clipboard --prepare
+sudo -Hu "$ordinary" /usr/local/libexec/cage-register-browser --prepare
 # Enable Screen Sharing during first install, while the guest is still isolated.
 # Later repair must be started from the host only after the egress gate is closed.
 install -m 755 "$kit/enable-macos-screensharing.sh" /usr/local/libexec/cage-enable-screensharing
