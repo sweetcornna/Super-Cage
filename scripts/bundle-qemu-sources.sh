@@ -22,8 +22,16 @@ mkdir -p "$stage/keyring"
 cp "$installed_keyring/pubring.gpg" "$installed_keyring/trustdb.gpg" "$stage/keyring/"
 printf 'lock-never\n' > "$stage/keyring/gpg.conf"
 git -c core.autocrlf=false init -q "$stage/source/qemu"
-git -C "$stage/source/qemu" fetch --depth=1 "$source_repository" "$commit"
-git -c core.autocrlf=false -C "$stage/source/qemu" checkout -q --detach FETCH_HEAD
+if ! git -C "$stage/source/qemu" fetch --depth=1 "$source_repository" "$commit"; then
+    # Servers such as repo.or.cz reject fetching unadvertised commit SHAs once
+    # master advances; deepen master until the pinned commit is reachable.
+    git -C "$stage/source/qemu" fetch --depth=256 "$source_repository" master
+    while ! git -C "$stage/source/qemu" cat-file -e "$commit^{commit}" 2>/dev/null; do
+        [[ -f "$stage/source/qemu/.git/shallow" ]] || { echo "QEMU source commit $commit not found in $source_repository" >&2; exit 1; }
+        git -C "$stage/source/qemu" fetch --deepen=512 "$source_repository" master
+    done
+fi
+git -c core.autocrlf=false -C "$stage/source/qemu" checkout -q --detach "$commit"
 [[ $(git -C "$stage/source/qemu" rev-parse HEAD) == "$commit" ]]
 # All shipped firmware comes from QEMU's pinned ROM submodules. Include nested
 # submodules (EDK2 libraries etc.), not only the superproject's empty gitlinks.
