@@ -112,18 +112,23 @@ func cleanFLACPicture(b []byte) ([]byte, bool, error) {
 	if string(mime) == "-->" {
 		return b, false, nil
 	} // Linked artwork is content, never fetched.
-	ext := ""
+	var want format
 	switch string(mime) {
 	case "image/jpeg":
-		ext = ".jpg"
+		want = formatJPEG
 	case "image/png":
-		ext = ".png"
+		want = formatPNG
 	case "image/webp":
-		ext = ".webp"
+		want = formatWebP
 	default:
 		return nil, false, ErrUnsupported
 	}
-	clean, err := SanitizeBytes("cover"+ext, b[pos:])
+	// Only image data can be artwork. Dispatching arbitrary signatures
+	// here would let a picture recursively contain another FLAC.
+	if detectFormat("", b[pos:]) != want {
+		return nil, false, ErrUnsupported
+	}
+	clean, err := SanitizeBytes("", b[pos:])
 	if err != nil {
 		return nil, false, err
 	}

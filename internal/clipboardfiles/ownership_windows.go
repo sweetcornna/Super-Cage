@@ -8,6 +8,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const nonblock = 0
+
 func removeCacheDirectory(root *os.Root, record cacheRecord) error {
 	identity, err := root.Stat(".")
 	if err != nil {

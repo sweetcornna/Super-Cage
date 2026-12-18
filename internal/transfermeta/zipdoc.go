@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,10 @@ func sanitizeZipArchive(reader *zip.Reader, dst io.Writer, kind format, options 
 	writer := zip.NewWriter(dst)
 	var total uint64
 	for _, entry := range reader.File {
+		mode := entry.Mode()
+		if mode.Type()&^os.ModeDir != 0 || !validArchiveName(entry.Name, mode.IsDir()) {
+			return false, ErrMalformed
+		}
 		if entry.UncompressedSize64 > 64<<20 || total > 256<<20-entry.UncompressedSize64 {
 			return false, ErrUnsupported
 		}
@@ -43,22 +48,17 @@ func sanitizeZipArchive(reader *zip.Reader, dst io.Writer, kind format, options 
 			return false, err
 		}
 		content := data
-		switch {
-		case kind == formatOOXML && ooxmlMetadataName(entry.Name):
-			if local := ooxmlMetadataRoot(entry.Name); local != "" {
-				if cleaned, ok := clearXMLRoot(data, local); ok {
-					content = cleaned
-				} else {
-					return false, ErrMalformed
-				}
-			}
-		case kind == formatODF && entry.Name == "meta.xml":
-			if cleaned, ok := clearXMLRoot(data, "document-meta"); ok {
-				content = cleaned
-			} else {
+		var local string
+		if kind == formatOOXML {
+			local = ooxmlMetadataRoot(entry.Name)
+		} else if kind == formatODF && strings.EqualFold(entry.Name, "meta.xml") {
+			local = "document-meta"
+		}
+		if local != "" {
+			var ok bool
+			if content, ok = clearXMLRoot(data, local); !ok {
 				return false, ErrMalformed
 			}
-			// settings.xml is functional content and is preserved.
 		}
 		// Nested document containers need a separate recursive resource budget;
 		// deny them rather than allowing arbitrarily deep decompression.
@@ -114,19 +114,11 @@ func readZipEntry(entry *zip.File) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(reader, 64<<20+1))
 }
 
-func ooxmlMetadataName(name string) bool {
-	switch name {
-	case "docProps/core.xml", "docProps/app.xml", "docProps/custom.xml":
-		return true
-	}
-	return false
-}
-
 func ooxmlMetadataRoot(name string) string {
-	switch name {
-	case "docProps/core.xml":
+	switch strings.ToLower(name) {
+	case "docprops/core.xml":
 		return "coreProperties"
-	case "docProps/app.xml", "docProps/custom.xml":
+	case "docprops/app.xml", "docprops/custom.xml":
 		return "Properties"
 	}
 	return ""
