@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/sylvinus/agent-vm/internal/guestprofile"
+	"github.com/sylvinus/agent-vm/internal/paths"
 )
 
 type runningProfile struct {
@@ -54,7 +55,7 @@ func (c Config) Fingerprint() string {
 }
 
 func (c Config) RecordRunning(state, name string) error {
-	if !filepath.IsLocal(name) || name == "." || filepath.Base(name) != name {
+	if !paths.Component(name) {
 		return errors.New("invalid cage instance name")
 	}
 	dir := filepath.Join(state, "lima", name)

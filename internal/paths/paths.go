@@ -8,6 +8,7 @@ package paths
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"unicode/utf8"
@@ -35,10 +36,20 @@ func Home() string {
 	return Host(h)
 }
 
+// Component reports whether name denotes a single local file or directory.
+func Component(name string) bool {
+	return filepath.IsLocal(name) && name != "." && filepath.Base(name) == name
+}
+
 // Real is p with its links resolved (including directory junctions), spelled as
 // Host does.
 func Real(p string) (string, error) {
 	r, err := Resolve(p)
+	// Resolve before making a path absolute: cleaning a symlink/.. pair
+	// first can select a different directory.
+	if err == nil && !IsAbs(Host(r)) {
+		r, err = filepath.Abs(r)
+	}
 	return Host(r), err
 }
 

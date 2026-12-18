@@ -72,3 +72,23 @@ func TestMoveOld(t *testing.T) {
 		t.Error("moved although refused")
 	}
 }
+
+func TestMigrationCannotTruncateExternalIdentifier(t *testing.T) {
+	dir := t.TempDir()
+	external := filepath.Join(t.TempDir(), "identity")
+	if err := os.WriteFile(external, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(external, filepath.Join(dir, "vz-identifier")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tidyMoved(dir); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(external); err != nil || string(b) != "keep" {
+		t.Fatal("identifier truncated through hard link")
+	}
+	if err := MoveOld(t.Context(), dir, t.TempDir(), "..", "name"); err != os.ErrInvalid {
+		t.Fatal(err)
+	}
+}

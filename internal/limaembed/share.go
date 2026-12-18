@@ -3,7 +3,7 @@ package limaembed
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
+	"debug/macho"
 	_ "embed"
 	"encoding/binary"
 	"errors"
@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/sylvinus/agent-vm/internal/host"
 )
 
 // Share is Lima's share/lima, written out of the binary.
@@ -102,14 +104,12 @@ func writeShare(dir string, files fs.FS) (*Share, error) {
 }
 
 func writeIfChanged(dst string, want []byte) error {
-	if have, err := os.ReadFile(dst); err == nil && sha256.Sum256(have) == sha256.Sum256(want) {
-		return nil
+	if info, err := os.Lstat(dst); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(want)) {
+		if have, err := os.ReadFile(dst); err == nil && bytes.Equal(have, want) {
+			return nil
+		}
 	}
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, want, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, dst)
+	return host.WritePrivateFile(dst, want)
 }
 
 // guestArch is this host's architecture as Lima names guest agents.
@@ -158,11 +158,17 @@ func verifyEmbedded(files fs.FS, goos, goarch string) error {
 		if err != nil {
 			return fmt.Errorf("corrupt %s: %w", darwinName, err)
 		}
-		header := make([]byte, 4)
-		_, readErr := io.ReadFull(zr, header)
-		_ = zr.Close()
-		if readErr != nil {
-			return fmt.Errorf("truncated %s: %w", darwinName, readErr)
+		defer zr.Close()
+		var header [32]byte
+		if _, err := io.ReadFull(zr, header[:]); err != nil {
+			return fmt.Errorf("truncated %s: %w", darwinName, err)
+		}
+		cpu := macho.Cpu(binary.LittleEndian.Uint32(header[4:]))
+		if binary.LittleEndian.Uint32(header[:]) != macho.Magic64 || (goarch == "arm64" && cpu != macho.CpuArm64) || (goarch == "amd64" && cpu != macho.CpuAmd64) {
+			return fmt.Errorf("invalid Mach-O image for %s", darwinName)
+		}
+		if _, err := io.Copy(io.Discard, zr); err != nil {
+			return fmt.Errorf("corrupt %s: %w", darwinName, err)
 		}
 	}
 	return nil
@@ -176,7 +182,7 @@ func VerifyLinuxGuestAgentArchive(data []byte, targetGOARCH string) error {
 		return fmt.Errorf("invalid gzip archive: %w", err)
 	}
 	defer zr.Close()
-	var hdr [20]byte
+	var hdr [64]byte
 	if _, err := io.ReadFull(zr, hdr[:]); err != nil {
 		return fmt.Errorf("truncated ELF header: %w", err)
 	}
@@ -195,10 +201,11 @@ func VerifyLinuxGuestAgentArchive(data []byte, targetGOARCH string) error {
 	case "arm64":
 		want = 183 // EM_AARCH64
 	default:
-		return nil
+		return fmt.Errorf("unsupported guest architecture %q", targetGOARCH)
 	}
 	if machine != want {
 		return fmt.Errorf("ELF architecture mismatch: got e_machine=%d, want %d for %s", machine, want, targetGOARCH)
 	}
-	return nil
+	_, err = io.Copy(io.Discard, zr)
+	return err
 }

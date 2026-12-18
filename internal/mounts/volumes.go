@@ -15,10 +15,11 @@ import (
 
 // Entry is a usable line of ~/.agent-vm/volumes.
 type Entry struct {
-	Src  string // ~ expanded, existing
-	Dst  string // absolute and normalized, relative as written, or "" for Src's own path
-	Mode string // "ro" or "rw"
-	Line string // source:destination:mode, for messages
+	Src      string // ~ expanded, existing
+	Dst      string // absolute and normalized, relative as written, or "" for Src's own path
+	Mode     string // "ro" or "rw"
+	Line     string // source:destination:mode, for messages
+	physical string // checked target; retain Src for the guest path
 }
 
 // Entries are the entries of the volumes file for the project dir:
@@ -96,15 +97,23 @@ func Entries(file, dir, home string, refs []Ref, warn io.Writer) []Entry {
 			w("Mount entry '%s' (from ~/.agent-vm/volumes) %s, skipping.", raw, why)
 			continue
 		}
-		if _, err := os.Stat(src); err != nil {
+		physical, err := paths.Real(src)
+		if err != nil {
 			w("Mount path '%s' (from ~/.agent-vm/volumes) does not exist, skipping.", src)
 			continue
 		}
 		// Refused as a project, refused as a volume; a repository's own
 		// folder only when the VM could write it.
-		why, bad := UnsafeLocation(src, refs)
-		if !bad && mode == "rw" && isDir(src) {
-			why, bad = GitDirShare(src)
+		if _, bad := Unwritable(physical); bad || strings.ContainsAny(physical, "\"\\\r\n|") {
+			w("Mount path '%s' (from ~/.agent-vm/volumes) resolves to an invalid path, skipping.", src)
+			continue
+		}
+		why, bad := UnsafeLocation(physical, refs)
+		if !bad {
+			why, bad = CredentialLocation(physical, refs)
+		}
+		if !bad && mode == "rw" && isDir(physical) {
+			why, bad = GitDirShare(physical)
 		}
 		if bad {
 			w("Mount path '%s' (from ~/.agent-vm/volumes) %s, skipping.", src, why)
@@ -133,7 +142,7 @@ func Entries(file, dir, home string, refs []Ref, warn io.Writer) []Entry {
 			continue
 		}
 		seen[mp] = true
-		out = append(out, Entry{Src: src, Dst: dst, Mode: mode, Line: entry})
+		out = append(out, Entry{Src: src, Dst: dst, Mode: mode, Line: entry, physical: physical})
 	}
 	return out
 }
@@ -163,13 +172,20 @@ func hideDrives(line string) string {
 // showDrives undoes hideDrives.
 func showDrives(s string) string { return strings.ReplaceAll(s, driveColon, ":") }
 
+func (e Entry) source() string {
+	if e.physical != "" {
+		return e.physical
+	}
+	return e.Src
+}
+
 // RWDirs are the folders of entries the VM can write besides the project:
 // shares that are rw and directories.
 func RWDirs(entries []Entry) []string {
 	var out []string
 	for _, e := range entries {
-		if e.Mode == "rw" && isDir(e.Src) {
-			out = append(out, e.Src)
+		if e.Mode == "rw" && isDir(e.source()) {
+			out = append(out, e.source())
 		}
 	}
 	return out

@@ -62,24 +62,29 @@ func Build(s Shares) ([]vm.Mount, []FileMount) {
 	var files []FileMount
 	idx := 0
 	for _, e := range s.Entries {
-		dst := e.Dst
+		src, dst := e.source(), e.Dst
+		if e.physical != "" {
+			if current, err := paths.Real(src); err != nil || !paths.Equal(current, src) {
+				w("Warning: Mount source '%s' changed after validation, skipping.", e.Src)
+				continue
+			}
+		}
 		if dst != "" && !strings.HasPrefix(dst, "/") {
-			p, ok := ProjectMountpoint(s.Dir, dst, e.Src, s.Warn)
+			p, ok := ProjectMountpoint(s.Dir, dst, src, s.Warn)
 			if !ok {
 				continue
 			}
 			dst = paths.Guest(p)
 		}
-		if isFile(e.Src) {
+		if isFile(src) {
 			if e.Mode == "rw" {
 				w("Warning: Mount entry '%s' (from ~/.agent-vm/volumes) requests rw on a file; only directories support rw. Mount the parent directory instead. Skipping.", e.Line)
 				continue
 			}
-			dir := paths.Host(filepath.Join(s.StateDir, "file-mounts", s.VM, strconv.Itoa(idx)))
+			dir, slot := stageDirectory(s.StateDir, s.VM, filepath.Base(e.Src), idx)
 			staged := dir + "/" + filepath.Base(e.Src)
-			if !Stage(e.Src, staged, s.Warn) {
+			if dir == "" || !Stage(src, staged, s.Warn) {
 				w("Warning: Failed to stage '%s', skipping.", e.Src)
-				os.RemoveAll(dir)
 				continue
 			}
 			mp := "/tmp/.agent-vm-file-mounts/" + strconv.Itoa(idx)
@@ -87,12 +92,12 @@ func Build(s Shares) ([]vm.Mount, []FileMount) {
 			if bind == "" {
 				bind = paths.Guest(e.Src)
 			}
-			files = append(files, FileMount{Src: e.Src, Staging: staged, BindSrc: mp + "/" + filepath.Base(e.Src), BindDst: bind})
+			files = append(files, FileMount{Src: src, Staging: staged, BindSrc: mp + "/" + filepath.Base(e.Src), BindDst: bind})
 			out = append(out, vm.Mount{Location: dir, MountPoint: mp, SSHFS: opts(false)})
-			idx++
+			idx = slot + 1
 			continue
 		}
-		if !isDir(e.Src) {
+		if !isDir(src) {
 			w("Warning: Mount path '%s' (from ~/.agent-vm/volumes) is not a regular file or directory, skipping.", e.Src)
 			continue
 		}
@@ -108,19 +113,58 @@ func Build(s Shares) ([]vm.Mount, []FileMount) {
 		if mp == "" {
 			mp = paths.Guest(e.Src)
 		}
-		out = append(out, vm.Mount{Location: e.Src, MountPoint: mp, Writable: writable, SSHFS: opts(writable)})
+		out = append(out, vm.Mount{Location: src, MountPoint: mp, Writable: writable, SSHFS: opts(writable)})
 	}
 	return out, files
+}
+
+// A single-file share exposes its entire staging directory. Reusing a
+// numbered directory for a different basename would also export the old
+// file. Leave previous slots intact for VMs still using those shares.
+func stageDirectory(state, vmName, base string, index int) (string, int) {
+	if !paths.Component(vmName) {
+		return "", index
+	}
+	root, err := os.OpenRoot(state)
+	if err != nil {
+		return "", index
+	}
+	defer root.Close()
+	parent := filepath.Join("file-mounts", vmName)
+	if err := root.MkdirAll(parent, 0700); err != nil {
+		return "", index
+	}
+	for ; ; index++ {
+		rel := filepath.Join(parent, strconv.Itoa(index))
+		if err := root.Mkdir(rel, 0700); err != nil && !os.IsExist(err) {
+			return "", index
+		}
+		info, err := root.Lstat(rel)
+		if err != nil || !info.IsDir() {
+			return "", index
+		}
+		dir := paths.Host(filepath.Join(state, rel))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return "", index
+		}
+		if len(entries) == 0 || len(entries) == 1 && entries[0].Name() == base {
+			return dir, index
+		}
+	}
 }
 
 // Stage puts src at dst by a hardlink, which keeps it in step with the host
 // (same inode) without sharing its folder; by a copy when they are on two
 // file systems, with a warning: then changes reach the VM on its next start.
 func Stage(src, dst string, warn io.Writer) bool {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return false
 	}
-	os.Remove(dst)
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return false
+	}
 	// The file itself: link(2) links a symlink as one (stow's dotfiles), which
 	// would leave dst pointing out of the folder the VM is given. The checks
 	// made on src were on that file too (UnsafeLocation).
@@ -129,8 +173,24 @@ func Stage(src, dst string, warn io.Writer) bool {
 		return false
 	}
 	src = physical
-	if os.Link(src, dst) == nil {
+	info, err := os.Lstat(src)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if old, err := os.Lstat(dst); err == nil && os.SameFile(info, old) {
 		return true
+	}
+	// Stage beside the destination and publish atomically. A failed refresh
+	// must leave the old binding intact, including on a cross-volume copy.
+	tmp, err := os.MkdirTemp(dir, ".stage-*")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(tmp)
+	next := filepath.Join(tmp, "file")
+	if os.Link(src, next) == nil {
+		linked, err := os.Lstat(next)
+		return err == nil && os.SameFile(info, linked) && os.Rename(next, dst) == nil
 	}
 	in, err := os.Open(src)
 	if err != nil {
@@ -138,10 +198,10 @@ func Stage(src, dst string, warn io.Writer) bool {
 	}
 	defer in.Close()
 	fi, err := in.Stat()
-	if err != nil {
+	if err != nil || !os.SameFile(info, fi) {
 		return false
 	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fi.Mode().Perm())
+	out, err := os.OpenFile(next, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fi.Mode().Perm())
 	if err != nil {
 		return false
 	}
@@ -149,7 +209,10 @@ func Stage(src, dst string, warn io.Writer) bool {
 	if err := out.Close(); cerr != nil || err != nil {
 		return false
 	}
-	os.Chtimes(dst, fi.ModTime(), fi.ModTime())
+	os.Chtimes(next, fi.ModTime(), fi.ModTime())
+	if os.Rename(next, dst) != nil {
+		return false
+	}
 	fmt.Fprintf(warn, "Warning: Staged '%s' via copy (cross-filesystem hardlink failed); live host changes will not propagate until VM (re)start.\n", src)
 	return true
 }

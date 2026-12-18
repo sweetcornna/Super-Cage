@@ -176,3 +176,73 @@ func TestCredentialLocation(t *testing.T) {
 		t.Error("Keychains in capitals let through where case is ignored")
 	}
 }
+
+func TestVolumeUsesCheckedTargetAndRefusesCredentials(t *testing.T) {
+	s := newSandbox(t)
+	t.Chdir(s.home)
+	if err := os.Mkdir(filepath.Join(s.home, ".ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(s.home, ".ssh"), "keys"); err != nil {
+		t.Skip(err)
+	}
+	file := filepath.Join(s.state, "volumes")
+	if err := os.WriteFile(file, []byte(".agent-vm:/state\nkeys:/keys\n"+s.root+"/alink:/data:rw\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries := Entries(file, s.proj, s.home, s.refs(), io.Discard)
+	if len(entries) != 1 || entries[0].Dst != "/data" {
+		t.Fatalf("volumes: %+v", entries)
+	}
+	if err := os.Rename(s.root+"/alink", s.root+"/previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(s.state, s.root+"/alink"); err != nil {
+		t.Fatal(err)
+	}
+	mounts, _ := Build(Shares{VM: "vm", Dir: s.proj, Writable: true, Entries: entries, StateDir: s.state, Warn: io.Discard})
+	if len(mounts) != 2 || mounts[1].Location != s.root+"/data/a" {
+		t.Fatalf("unchecked mount: %+v", mounts)
+	}
+}
+
+func TestFileShareDoesNotExposePreviousFile(t *testing.T) {
+	s := newSandbox(t)
+	shares := Shares{VM: "vm", Dir: s.proj, StateDir: s.state, Warn: io.Discard}
+	for _, name := range []string{"old", "new"} {
+		src := filepath.Join(s.root, name)
+		if err := os.WriteFile(src, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+		shares.Entries = []Entry{{Src: src, Dst: "/mnt/file"}}
+		ms, files := Build(shares)
+		if len(ms) != 2 || len(files) != 1 {
+			t.Fatalf("missing file: %+v", files)
+		}
+		items, err := os.ReadDir(ms[1].Location)
+		if err != nil || len(items) != 1 || items[0].Name() != name {
+			t.Fatalf("shared extra files: %v, %v", items, err)
+		}
+		if Stage(src+".missing", files[0].Staging, io.Discard) {
+			t.Fatal("staged missing file")
+		}
+		if b, err := os.ReadFile(files[0].Staging); err != nil || string(b) != name {
+			t.Fatal("failed refresh discarded prior copy")
+		}
+	}
+}
+
+func TestFileShareRejectsLinkedStageParent(t *testing.T) {
+	s := newSandbox(t)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(s.state, "file-mounts")); err != nil {
+		t.Skip(err)
+	}
+	_, files := Build(Shares{VM: "vm", Dir: s.proj, StateDir: s.state, Warn: io.Discard, Entries: []Entry{{Src: s.root + "/data/file.txt"}}})
+	if len(files) != 0 {
+		t.Fatal("used a linked staging directory")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatal("wrote outside state")
+	}
+}
