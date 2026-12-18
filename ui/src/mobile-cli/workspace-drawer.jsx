@@ -1,8 +1,9 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import { Folder, FolderOpen, Globe2, LayoutGrid, LoaderCircle, LogOut, Monitor, Plus, Power, Settings, Sparkles, SquarePen, SquareTerminal } from "lucide-react";
 import { backToPortal, chooseDesktop, deviceMode, portalFrame, useBackDismiss, webPhone } from "./web-shell.mjs";
 
 const modal = (dialog) => { try { return dialog.matches(":modal"); } catch { return false; } };
+import { projectRows } from "../session-order.mjs";
 import { shortDateTime } from "../local-time.mjs";
 import { Logo } from "./doodles";
 import { InlineSelect } from "./inline-select";
@@ -21,8 +22,8 @@ export const workspaceTools = [
 ];
 
 function projectSessions(catalog, project) {
-  const folders = project.folders || [project.path];
-  return catalog.sessions.filter(s => folders.includes(s.workspace)).sort(sortSessions);
+  const folders = new Set(project.folders?.length ? project.folders : [project.path]);
+  return catalog.sessions.filter(s => folders.has(s.workspace)).sort(sortSessions);
 }
 
 export function CodeNavigation({catalog, project, current, creating, onProject, onSession, onNew, onAction}) {
@@ -46,6 +47,19 @@ export function CodeNavigation({catalog, project, current, creating, onProject, 
 
 export function ProjectTree({catalog, projectPath, sessionID, expanded, toggle, creating, onNew, onSession, onAction, emptyHint = "请在电脑 Super Cage 打开项目。"}) {
   const projects = catalog?.projects || [];
+  const rows = useMemo(() => {
+    const grouped = projectRows(projects, catalog?.sessions || []);
+    for (const row of grouped.values()) row.sessions.sort(sortSessions);
+    return grouped;
+  }, [projects, catalog?.sessions]);
+  const repeated = useMemo(() => {
+    const seen = new Set(), duplicates = new Set();
+    for (const { name } of projects) {
+      if (seen.has(name)) duplicates.add(name);
+      seen.add(name);
+    }
+    return duplicates;
+  }, [projects]);
   return <section className="project-tree" aria-label="项目和会话">
     <h2>对话</h2>
     {catalog?.shared_sessions === false && <p className="nav-note">当前启动配置使用独立移动会话。共享电脑终端需要使用 claude 启动命令。</p>}
@@ -53,8 +67,8 @@ export function ProjectTree({catalog, projectPath, sessionID, expanded, toggle, 
       !projects.length ? <p className="nav-note">{emptyHint}</p> : projects.map((project, index) => {
         const path = project.path;
         const open = expanded.get(path) ?? (path === projectPath || index === 0);
-        const name = projects.some(other => other !== project && other.name === project.name) ? path : project.name;
-        const sessions = open && projectSessions(catalog, project);
+        const name = repeated.has(project.name) ? path : project.name;
+        const sessions = open && rows.get(path).sessions;
         return <div className="tree-project" key={path}>
           <div className="tree-row">
             <button type="button" className="tree-folder" title={path} aria-label={"项目 " + name}

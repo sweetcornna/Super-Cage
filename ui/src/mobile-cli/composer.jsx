@@ -42,7 +42,7 @@ export function useAttachments(project) {
     controllers.current.get(id)?.abort();
     setUploads((old) => old.filter((item) => item.id !== id));
   }, []);
-  const clear = useCallback(() => setUploads(old => old.filter(item => item.project !== project)), [project]);
+  const clear = useCallback((workspace) => setUploads(old => old.filter(item => item.project !== workspace)), []);
   const uploading = items.some((item) => item.status === "uploading");
   const suffix = () => {
     const done = items.filter((item) => item.status === "done");
@@ -51,13 +51,13 @@ export function useAttachments(project) {
   return { items, add, remove, clear, uploading, suffix, enabled: !!project };
 }
 
-export function AttachmentStrip({ attachments }) {
+export function AttachmentStrip({ attachments, disabled }) {
   if (!attachments.items.length) return null;
   return <ul className="attachment-strip" aria-label="附件">
     {attachments.items.map((item) => <li key={item.id} className={"attachment " + item.status}>
       {item.status === "uploading" ? <LoaderCircle size={15} className="spin" /> : item.image ? <ImageIcon size={15} /> : <FileText size={15} />}
       <span className="attachment-name">{item.name}<small>{item.status === "error" ? item.error : item.status === "uploading" ? Math.round(item.progress * 100) + "%" : formatSize(item.size)}</small></span>
-      <button type="button" aria-label={"移除 " + item.name} onClick={() => attachments.remove(item.id)}><X size={14} /></button>
+      <button type="button" disabled={disabled} aria-label={"移除 " + item.name} onClick={() => attachments.remove(item.id)}><X size={14} /></button>
     </li>)}
   </ul>;
 }
@@ -73,7 +73,7 @@ export function Composer({ value, onChange, onSubmit, placeholder, disabled, can
     el.style.height = Math.min(el.scrollHeight, 168) + "px";
   }, [value, input]);
   return <form className="composer" onSubmit={(event) => { event.preventDefault(); if (canSend) { haptic("light"); onSubmit(); } }}>
-    {attachments && <AttachmentStrip attachments={attachments} />}
+    {attachments && <AttachmentStrip attachments={attachments} disabled={disabled} />}
     <textarea ref={input} aria-label="消息" rows="1" placeholder={placeholder} value={value} disabled={disabled}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={(event) => {

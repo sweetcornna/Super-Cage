@@ -18,6 +18,21 @@ URL.createObjectURL = blob => { assert.ok(blob instanceof Blob && blob.type === 
 URL.revokeObjectURL = url => { live.delete(url); };
 const { connectDisplay, frameMeta } = await import("./mobile-cli/browser-session.mjs");
 
+test("a cancelled mobile read never returns a stale JSON result or misreports a frame decoding error", async t => {
+  const { request, browserFrameRequest } = await import("./mobile-cli/transport.mjs");
+  const fetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = fetch; });
+  for (const read of [request, browserFrameRequest]) {
+    const controller = new AbortController();
+    globalThis.fetch = async () => ({
+      ok: true, headers: new Headers({ "Content-Type": "image/jpeg" }),
+      async json() { controller.abort(); return {}; },
+      async blob() { controller.abort(); throw controller.signal.reason; },
+    });
+    await assert.rejects(read("/test", { signal: controller.signal }), { name: "AbortError" });
+  }
+});
+
 const id = "0f1e2d3c-4b5a-4968-8776-655443322110";
 const tagOf = version => version.toString(16).padStart(32, "0");
 const jpeg = version => Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, version, ...new Uint8Array(200)]);

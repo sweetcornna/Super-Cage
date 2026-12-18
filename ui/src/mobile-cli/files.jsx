@@ -6,11 +6,9 @@ import { Sheet } from "./sheet";
 import { InlineSelect } from "./inline-select";
 import { bytesToBase64, files, formatSize } from "./services.mjs";
 import { accessDenied } from "./transport.mjs";
-import { deviceCommand, deviceSender, haptic } from "./device-navigation.mjs";
+import { deviceSender, haptic } from "./device-navigation.mjs";
 import { MessageBody, TranscriptContext } from "./transcript";
-import { openExternal } from "./web-shell.mjs";
-
-const previewContext = { sessionID: "", openWeb: (url) => { if (!deviceCommand("open-url", { url })) openExternal(url); } };
+import { previewContext } from "./web-shell.mjs";
 
 const imageTypes = /\.(png|jpe?g|gif|webp|heic|heif|bmp|svg|avif)$/i;
 const codeTypes = /\.(js|mjs|cjs|jsx|ts|tsx|go|py|rs|java|kt|swift|c|h|cc|cpp|hpp|cs|rb|php|sh|bash|zsh|fish|ps1|sql|toml|ya?ml|json|xml|html|css|scss|lua|r|jl|ipynb|lock|ini|conf|env)$/i;
@@ -38,11 +36,13 @@ export function FilesView({ catalog, project, folder, onProject, path: subpath, 
   const [uploads, setUploads] = useState([]);
   const [mkdir, setMkdir] = useState(false);
   const picker = useRef(null);
+  const transfers = useRef(new Set());
+  useEffect(() => () => { for (const controller of transfers.current) controller.abort(); }, []);
   useEffect(() => {
     if (!visible || !root) return;
     const controller = new AbortController();
     files.list(root, path, { signal: controller.signal })
-      .then(listing => setResult({ root, path, listing }))
+      .then(listing => { if (!controller.signal.aborted) setResult({ root, path, listing }); })
       .catch((err) => {
         if (controller.signal.aborted) return;
         if (accessDenied(err)) onDenied?.(err);
@@ -55,9 +55,21 @@ export function FilesView({ catalog, project, folder, onProject, path: subpath, 
     for (const file of list) {
       const id = crypto.randomUUID();
       setUploads((old) => [...old, { id, name: file.name, progress: 0 }]);
-      files.upload(root, path, file, { onProgress: (done, total) => setUploads((old) => old.map((u) => u.id === id ? { ...u, progress: total ? done / total : 1 } : u)) })
-        .then(() => { haptic("success"); setUploads((old) => old.filter((u) => u.id !== id)); setTick((n) => n + 1); })
-        .catch((err) => setUploads((old) => old.map((u) => u.id === id ? { ...u, error: err.message } : u)));
+      const controller = new AbortController();
+      transfers.current.add(controller);
+      const { signal } = controller;
+      files.upload(root, path, file, { signal, onProgress: (done, total) => {
+        if (!signal.aborted) setUploads(old => old.map(u => u.id === id ? { ...u, progress: total ? done / total : 1 } : u));
+      } }).then(() => {
+        if (signal.aborted) return;
+        haptic("success");
+        setUploads(old => old.filter(u => u.id !== id));
+        setTick(n => n + 1);
+      }).catch(err => {
+        if (signal.aborted) return;
+        if (accessDenied(err)) onDenied?.(err);
+        else setUploads(old => old.map(u => u.id === id ? { ...u, error: err.message } : u));
+      }).finally(() => transfers.current.delete(controller));
     }
   };
   if (!folders.length) return <section className="files page-scroll"><div className="empty-art"><Doodle name="folder" className="empty-doodle" /><p>还没有项目。先在电脑上打开一个项目。</p></div></section>;
@@ -133,6 +145,7 @@ function Preview({ root, path, entry, onClose, onDenied }) {
     let url = "";
     files.read(root, path, { signal: controller.signal, onProgress: (done, total) => setState({ loading: true, progress: done / total }) })
       .then(({ binary, bytes, mime, complete }) => {
+        if (controller.signal.aborted) return;
         if (complete && (mime?.startsWith("image/") || imageTypes.test(entry.name))) {
           url = URL.createObjectURL(new Blob([bytes], { type: mime || "image/*" }));
           setState({ image: url, bytes, mime, complete });
@@ -141,7 +154,7 @@ function Preview({ root, path, entry, onClose, onDenied }) {
       })
       .catch((err) => { if (controller.signal.aborted) return; if (accessDenied(err)) onDenied?.(err); else setState({ error: err.message }); });
     return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [root, path]);
+  }, [root, path, entry.name, onDenied]);
   const share = () => {
     const send = deviceSender(), mime = state.mime || "application/octet-stream";
     if (send) return send({ action: "share-file", name: entry.name, mime, data: bytesToBase64(state.bytes) });
