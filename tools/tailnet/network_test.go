@@ -76,7 +76,7 @@ func TestHTTPProxyUsesTailnetAndRevokesConnections(t *testing.T) {
 		t.Fatal(err)
 	}
 	web := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Proxy-Authorization") != "" || r.Header.Get("X-Remove") != "" {
+		if len(r.Trailer) != 0 || r.Header.Get("Proxy-Authorization") != "" || r.Header.Get("X-Remove") != "" {
 			t.Error("proxy headers reached private service")
 		}
 		if r.URL.Path == "/stream" {
@@ -116,6 +116,17 @@ func TestHTTPProxyUsesTailnetAndRevokesConnections(t *testing.T) {
 	if err = json.Unmarshal(b, &record); err != nil {
 		t.Fatal(err)
 	}
+	check, _ := http.NewRequestWithContext(ctx, "GET", "http://"+record.Address+"/", nil)
+	check.Header.Add("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("cage:"+record.Token)))
+	check.Header.Add("Proxy-Authorization", "Basic other")
+	rejected, err := http.DefaultClient.Do(check)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected.Body.Close()
+	if rejected.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("duplicate credentials: %d", rejected.StatusCode)
+	}
 	proxyURL := &url.URL{Scheme: "http", Host: record.Address, User: url.UserPassword("cage", record.Token)}
 	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
 	defer transport.CloseIdleConnections()
@@ -124,6 +135,8 @@ func TestHTTPProxyUsesTailnetAndRevokesConnections(t *testing.T) {
 		r, _ := http.NewRequestWithContext(ctx, "POST", "http://"+host+":8080/hello?q=world", strings.NewReader("payload"))
 		r.Header.Set("Connection", "X-Remove")
 		r.Header.Set("X-Remove", "secret")
+		r.ContentLength = -1
+		r.Trailer = http.Header{"Proxy-Authorization": {"private"}}
 		response, err := client.Do(r)
 		if err != nil {
 			t.Fatal(err)
@@ -293,5 +306,13 @@ func TestHTTPProxyUsesTailnetAndRevokesConnections(t *testing.T) {
 	response.Body.Close()
 	if response.StatusCode != http.StatusBadGateway {
 		t.Fatalf("disconnected proxy dialed: %d", response.StatusCode)
+	}
+}
+
+func TestStripAllConnectionHeaders(t *testing.T) {
+	h := http.Header{"Connection": {"X-One", "X-Two, X-Three"}, "X-One": {"1"}, "X-Two": {"2"}, "X-Three": {"3"}}
+	stripProxyHeaders(h)
+	if len(h) != 0 {
+		t.Fatalf("forwarded hop-by-hop headers %v", h)
 	}
 }

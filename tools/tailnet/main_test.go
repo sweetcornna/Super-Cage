@@ -359,3 +359,37 @@ func waitDERP(t *testing.T, ctx context.Context, s *tsnet.Server) {
 		}
 	}
 }
+
+func TestKeyChangesAreCommittedBeforeUse(t *testing.T) {
+	n, err := newNode(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := gossh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(gossh.MarshalAuthorizedKey(key)))
+	if _, err := n.run(t.Context(), request{Action: "add-key", Key: "invalid\n" + line}); err == nil {
+		t.Fatal("accepted multiple lines")
+	}
+	if err := os.Mkdir(filepath.Join(n.dir, "settings.json.tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.run(t.Context(), request{Action: "add-key", Key: line}); err == nil || len(n.config.Keys) != 0 {
+		t.Fatal("failed add authorized a key")
+	}
+	n.config.Keys = []string{line}
+	before, _ := n.snapshot(t.Context())
+	if _, err := n.run(t.Context(), request{Action: "remove-key", Key: line}); err == nil || len(n.config.Keys) != 1 || n.config.Keys[0] != line {
+		t.Fatal("failed remove changed active keys")
+	}
+	n.config.Keys[0] = ""
+	if before.Keys[0] != line {
+		t.Fatal("snapshot aliased active keys")
+	}
+}
