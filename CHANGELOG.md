@@ -6,32 +6,41 @@
 
 ## [Unreleased]
 
+<!-- 后续面向用户的改动请按分类记录在此处，发布时归档至对应版本节。 -->
+
+## [0.1.40] - 2026-12-18
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.40)
+
 ### 新增 (Added)
 
-- 开发版可让 Mihomo 在一份订阅或全部来源中自动选择低延迟出口。需要固定住宅出口时，可只让中转组按延迟或可用顺序切换。[配置方法](docs/guide/network.md#整份最低延迟) · [#74](https://github.com/sweetcornna/Super-Cage/issues/74)
+- 支持在网络与代理中选择「整份最低延迟」，让内置 Mihomo 核心在一份订阅或全部来源中按延迟自动选择出口（`url-test`），支持桌面与手机端选择、实时展示当前优选节点及免重启重新优选；链式代理中转跳同步支持整份订阅或自选节点池自动切换（最低延迟 / 断线顺延），同时固定最终出口。[配置方法](docs/guide/network.md#整份最低延迟) · [#74](https://github.com/sweetcornna/Super-Cage/issues/74)
 
 ### 变更 (Changed)
 
-- 反馈问题或提出建议时，可直接选择 iOS 或 Android。涉及安全漏洞时，Issue 选择页会引导你私下报告。
-- 新增开源协作与版本文档（`CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、PR 与 Release Notes 模板）。
+- 反馈问题或提出建议时，可直接选择 iOS 或 Android；涉及安全漏洞时，Issue 选择页会引导私下报告。
+- 新增开源协作与版本发布规范（`CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`CHANGELOG.md`、PR 与 Release Notes 模板）。
 
 ### 修复 (Fixed)
 
-- Windows 环境就绪后，打开会话或新建终端遇到其他操作占用时会排队等待，减少反复出现的“环境正在执行其他操作”提示。[#71](https://github.com/sweetcornna/Super-Cage/issues/71)
-- 修复多处前后端状态与生命周期问题：门户与工作台乱序响应覆盖、终端重连与 Windows 标题反斜杠误判配额、CLI/Codex 历史边界截断、手机附件重发丢草稿及排队上传取消不即时释放。
-- 修复 macOS/Windows/Linux 桌面应用、Android/iOS 客户端及安装脚本的更新回滚、死锁、修饰键识别、扫码过期回调与重复截图问题。
+- Windows 环境就绪后，打开会话或新建终端遇到其他操作占用时会排队等待并支持请求取消，消除反复出现的「环境正在执行其他操作」409 错误。[#71](https://github.com/sweetcornna/Super-Cage/issues/71)
+- 修复多处前后端状态与生命周期问题：门户与工作台乱序响应覆盖、终端重连与 Windows 标题反斜杠误判配额、CLI/Codex 历史边界截断与符号链接越界、手机附件重发丢草稿及排队上传取消不即时释放名额。
+- 修复 macOS/Windows/Linux 桌面应用、Android/iOS 客户端及安装脚本的更新回滚、死锁、左右修饰键识别、扫码过期回调与重复截图问题。
 
 ### 性能优化 (Performance)
 
-- 工作台状态刷新只读取一次项目授权列表，手机会话列表与桌面标签合并消除重复遍历；PTY 输出复用缓冲区，环境变量解析、日志脱敏、文件探测与大陆网段检查大幅降低内存分配与耗时。
+- 工作台状态刷新只读取一次项目授权列表，手机会话列表与桌面标签合并消除 O(N²) 重复遍历；PTY 输出复用缓冲区，环境变量解析、日志脱敏、文件探测与大陆网段二分查找大幅降低内存分配与耗时。
 - 代理控制接口复用本地私有套接字连接，Windows 浏览器静态画面不再反复生成重复截图。
 
 ### 安全 (Security)
 
-- 加强联网授权与当前环境配置的核对，停止控制服务后迟到的检查结果无法重新放行外网，DNS 应答绑定完整问题段与报文长度。
-- 收紧私有凭据与更新下载的句柄校验和原子发布，加固文件挂载/剪贴板归档防目录替换、归档路径校验、门户更新权限及诊断日志脱敏边界；macOS 试用客机密码不再经剪贴板同步外泄。
+- 加强联网授权与当前环境配置/客机身份的核对，停止控制服务后迟到的检查结果无法重新放行外网，DNS 应答绑定完整问题段与报文长度。
+- 收紧私有凭据与更新下载的句柄校验和原子发布，额外卷挂载补全凭据目录防护，加固文件挂载/剪贴板归档防目录替换、归档路径校验、门户更新权限及客机/主机诊断日志脱敏边界；macOS 试用客机密码不再经剪贴板同步外泄。
 
-<!-- 如需迁移、重启或更新客机组件，添加“### 破坏性变更与升级注意 (Breaking / Upgrade Notes)”。 -->
+### 破坏性变更与升级注意 (Breaking / Upgrade Notes)
+
+- 本版包含客机诊断日志脱敏脚本（`cage-log-run`）加固，升级后如提示「更新环境组件」，请按应用内提示完成更新。
+- 验证覆盖 macOS arm64 全量 Go/UI/门户/Python/Node/真实 Mihomo 集成与 Linux Debian 容器 WebKit 实机冒烟，以及 Linux/Windows 跨平台静态检查与 Windows C# 333 项单元测试；未在 Windows 真机桌面/安装器或 iOS/Android 真机上实测。
 
 ## [0.1.39] - 2026-12-12
 
@@ -117,7 +126,8 @@
 
 - 从 Windows 0.1.34 或更早版本升级，需先手动下载安装一次。本版用测试程序验证了更新流程，尚未实测正式应用跨版本更新或虚拟机运行中的更新。
 
-[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.39...HEAD
+[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.40...HEAD
+[0.1.40]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.37...v0.1.38
 [0.1.37]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.36...v0.1.37
