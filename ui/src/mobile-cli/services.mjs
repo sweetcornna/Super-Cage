@@ -60,8 +60,21 @@ export const files = {
   },
   async upload(project, dir, file, { name = file.name, overwrite = false, signal, onProgress } = {}) {
     if (file.size > maxUpload) throw new Error("文件超过 100 MB，请在电脑上传。");
+    signal?.throwIfAborted();
     if (freeUploads) freeUploads--;
-    else await new Promise(resolve => waitingUploads.push(resolve));
+    else await new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const index = waitingUploads.indexOf(grant);
+        if (index !== -1) waitingUploads.splice(index, 1);
+        reject(signal.reason);
+      };
+      const grant = () => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      waitingUploads.push(grant);
+    });
     let id;
     try {
       signal?.throwIfAborted();

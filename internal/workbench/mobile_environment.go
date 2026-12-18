@@ -241,7 +241,7 @@ func (s *Server) mobileProxySelect(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input, 4<<10) || !s.mobileAllowed(w, r) {
 		return
 	}
-	if (input.NodeID == "") == (input.SourceID == "") || len(input.NodeID) > 512 {
+	if (input.NodeID == "") == (input.SourceID == "") || len(input.NodeID) > 512 || len(input.SourceID) > 512 || !utf8.ValidString(input.NodeID) || !utf8.ValidString(input.SourceID) {
 		http.Error(w, "请选择一个节点或一份来源", http.StatusBadRequest)
 		return
 	}

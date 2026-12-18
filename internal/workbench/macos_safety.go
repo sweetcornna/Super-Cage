@@ -305,7 +305,7 @@ func (s *Server) checkMacOSNetwork() error {
 	if err != nil {
 		return err
 	}
-	if store.Selected == "" || store.Revision != cfg.ProxyRevision || store.Endpoint() != cfg.ProxyURL {
+	if !store.HasSelection() || store.Revision != cfg.ProxyRevision || store.Endpoint() != cfg.ProxyURL {
 		return errors.New("请先为这台 macOS 客机选择并应用代理节点")
 	}
 	if s.vmRunning() {

@@ -2648,10 +2648,10 @@ function App() {
             </button>
             <span className="status-divider" />
             <NetworkLatency
-              key={`${proxy?.selected}:${proxy?.revision}:${running}:${busy}:${Boolean(connectionError)}`}
+              key={`${proxy?.mode || ""}:${proxy?.auto_source || ""}:${proxy?.active_node || proxy?.selected || ""}:${proxy?.revision}:${running}:${busy}:${Boolean(connectionError)}`}
               enabled={running && !busy && !connectionError}
               revision={proxy?.revision}
-              selected={proxy?.selected}
+              selected={proxy?.active_node || proxy?.selected}
             />
             <span className="status-spacer" />
             <AudioControls audio={audio} />

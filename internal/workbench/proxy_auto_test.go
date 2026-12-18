@@ -200,3 +200,46 @@ func TestProxyAutoDesktopAndMobile(t *testing.T) {
 		t.Fatal("empty pool still active")
 	}
 }
+
+func TestProxyAutoAcceptedByRuntimeAndMacOSNetworkCheck(t *testing.T) {
+	s := testServer(t)
+	oldValidate, oldStart, oldPhysical := validateProxyCore, startProxyCore, physicalProxyInterface
+	t.Cleanup(func() { validateProxyCore, startProxyCore, physicalProxyInterface = oldValidate, oldStart, oldPhysical })
+
+	sentinel := errors.New("reached-core-start")
+	validateProxyCore = func(_ context.Context, profile string, p managedproxy.Store) error {
+		_, err := p.Runtime(profile)
+		return err
+	}
+	startProxyCore = func(context.Context, string, managedproxy.Store) error { return nil }
+	physicalProxyInterface = func(context.Context) (string, error) { return "en0", nil }
+
+	if err := s.changeProxy("auto", proxyInput{SourceID: managedproxy.AllSources}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.IsAuto() || got.Selected != "" || !got.HasSelection() {
+		t.Fatalf("unexpected store state: %+v", got)
+	}
+
+	// checkMacOSNetwork must pass the store selection gate and reach core startup
+	// instead of rejecting auto mode because store.Selected is empty.
+	startProxyCore = func(context.Context, string, managedproxy.Store) error { return sentinel }
+	if err := s.checkMacOSNetwork(); !errors.Is(err, sentinel) {
+		t.Fatalf("checkMacOSNetwork() = %v, want %v", err, sentinel)
+	}
+
+	// startEnvironment must likewise pass the managed-proxy selection gate and
+	// reach proxy activation/physical interface check rather than rejecting auto mode.
+	if err := os.MkdirAll(s.environmentDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ifaceErr := errors.New("reached-physical-interface")
+	physicalProxyInterface = func(context.Context) (string, error) { return "", ifaceErr }
+	if err := s.startEnvironment(false); !errors.Is(err, ifaceErr) {
+		t.Fatalf("startEnvironment() = %v, want %v", err, ifaceErr)
+	}
+}

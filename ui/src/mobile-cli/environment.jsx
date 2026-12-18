@@ -48,18 +48,25 @@ export function EnvironmentView({ env, onDenied }) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [nodes, setNodes] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const summary = environmentSummary(status);
   const run = async (action) => {
     setBusy(true); setActionError("");
     try {
       const job = await environment.run(action);
+      if (!alive.current) return;
       haptic("success");
       setStatus((old) => old && ({ ...old, job: { ...job, running: true } }));
       setAsk(""); refresh();
     } catch (err) {
+      if (!alive.current) return;
       if (accessDenied(err)) onDenied?.(err); else setActionError(err.message);
       haptic("warning");
-    } finally { setBusy(false); }
+    } finally { if (alive.current) setBusy(false); }
   };
   const ready = !!status?.ready;
   const running = !!status?.job?.running;
@@ -150,16 +157,22 @@ function NodePicker({ onClose, onSwitched, onDenied }) {
     try {
       if (choice.source_id) await environment.auto(choice.source_id);
       else await environment.select(choice.id);
+      if (!alive.current) return;
       haptic("success"); onSwitched();
     }
-    catch (err) { if (accessDenied(err)) onDenied?.(err); else setError(err.message); setChoice(null); }
+    catch (err) {
+      if (!alive.current) return;
+      if (accessDenied(err)) onDenied?.(err); else setError(err.message);
+      setChoice(null);
+    }
     finally { if (alive.current) setBusy(false); }
   };
   const selected = data?.selected;
   const sources = data?.sources || [];
+  const sourceCount = (s) => (typeof s.node_count === "number" ? s.node_count : s.nodes?.length || 0);
   const autoOptions = [
-    { id: "all", name: "全部来源", node_count: sources.reduce((n, s) => n + s.node_count, 0) },
-    ...sources,
+    { id: "all", name: "全部来源", node_count: sources.reduce((n, s) => n + sourceCount(s), 0) },
+    ...sources.map((s) => ({ ...s, node_count: sourceCount(s) })),
   ];
   return <Sheet title="切换节点" onClose={onClose} full className="node-picker">
     <div className="search-field"><Search size={16} /><input type="search" placeholder="搜索节点" value={query} onChange={(e) => setQuery(e.target.value)} />
