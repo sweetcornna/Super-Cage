@@ -71,7 +71,8 @@ public final class MainActivity extends Activity {
     private final Map<String, ConnectedDevice> connections = new LinkedHashMap<>();
     private ConnectedDevice activeDevice;
     private boolean viewingWorkspace;
-    private boolean openArchivedAfterConnect;
+    private boolean background, resumed;
+    private int lifecycleGeneration;
     private static final class ConnectedDevice {
         final String id;
         final String hostKey;
@@ -104,6 +105,7 @@ public final class MainActivity extends Activity {
     private static final int SCAN = 42;
     private static final int PICK_FILES = 45, CAMERA_FOR_FILES = 46;
     // A pending <input type="file"> request from the workbench, and its camera photo.
+    private WebView pickerOwner;
     private ValueCallback<Uri[]> pendingFiles;
     private Intent pendingPicker;
     private File pendingPhoto;
@@ -146,6 +148,8 @@ public final class MainActivity extends Activity {
                     if (generation != attempt) return;
                     invitation = null;
                     imported = null;
+                    ConnectedDevice previous = connections.get(saved.relay + "\n" + saved.pin);
+                    if (previous != null) disconnectDevice(previous);
                     setConnecting(false);
                     connect();
                 });
@@ -675,11 +679,17 @@ public final class MainActivity extends Activity {
         });
     }
     private void forget() {
+        ConnectedDevice previous = connections.get(trust.getString("relay", "") + "\n" + trust.getString("pin", ""));
         int attempt = ++generation; setConnecting(true);
         worker.execute(() -> {
             try {
                 credentials.forget();
-                runOnUiThread(() -> { if (generation == attempt) { invitation=null; imported=null; setConnecting(false); showAdvanced(Page.HOST); status.setText("已忘记主机。"); } });
+                runOnUiThread(() -> {
+                    if (generation != attempt) return;
+                    if (previous != null) disconnectDevice(previous);
+                    invitation = null; imported = null; setConnecting(false);
+                    showAdvanced(Page.HOST); status.setText("已忘记主机。");
+                });
             } catch (Exception e) { runOnUiThread(() -> { if (generation == attempt) { setConnecting(false); status.setText("移除未完成，请重试。"); } }); }
         });
     }
@@ -722,7 +732,6 @@ public final class MainActivity extends Activity {
     }
     private void connect(boolean archivedEntry) {
         if (busy) return;
-        openArchivedAfterConnect = archivedEntry;
         final String relay, pin;
         try {
             relay = page == Page.HOST ? selectedRelay() : trust.getString("relay", preferredRelay());
@@ -732,8 +741,7 @@ public final class MainActivity extends Activity {
         ConnectedDevice existing = connections.get(relay + "\n" + pin);
         if (existing != null) {
             enterDevice(existing);
-            if (openArchivedAfterConnect) {
-                openArchivedAfterConnect = false;
+            if (archivedEntry) {
                 browser.evaluateJavascript("window.dispatchEvent(new Event('cage-open-archives'))", null);
             }
             return;
@@ -748,7 +756,7 @@ public final class MainActivity extends Activity {
         worker.execute(() -> {
             Client opened = null;
             try {
-                String directory = extractUI();
+                String directory = extractUI(getApplicationContext());
                 opened = item == null
                     ? Cagemobile.openSaved(relay, credentials.lookup(relay, pin), pin, device)
                     : Cagemobile.open(relay, item.room, item.token, pin, device);
@@ -758,14 +766,13 @@ public final class MainActivity extends Activity {
                 if (!"http".equals(url.getScheme()) || !"127.0.0.1".equals(url.getHost()) || url.getPort()<1 || url.getUserInfo()!=null) throw new IOException();
                 Client connected = opened;
                 runOnUiThread(() -> {
-                    if (attempt != generation || isDestroyed()) { close(connected); return; }
+                    if (attempt != generation || isDestroyed()) { java.util.concurrent.CompletableFuture.runAsync(() -> close(connected)); return; }
                     setConnecting(false);
                     ConnectedDevice next = new ConnectedDevice(relay + "\n" + pin, connected, url,
                         "电脑 " + (connections.size() + 1));
                     connections.put(next.hostKey, next);
-                    createBrowser(next);
+                    createBrowser(next, archivedEntry);
                     enterDevice(next);
-                    broadcastDevices();
                 });
             } catch (Exception e) {
                 close(opened);
@@ -791,10 +798,16 @@ public final class MainActivity extends Activity {
             }
         } else if (view.isClickable() || view instanceof EditText) view.setEnabled(enabled);
     }
-    private synchronized String extractUI() throws IOException {
-        File root = new File(getCacheDir(), "cage-mobile-ui");
-        copyAssets(getAssets(), "mobile-ui", root);
-        return root.getAbsolutePath();
+    // Existing loopback servers serve this directory while other devices open.
+    // Extract once per process so a new session never truncates a live asset.
+    private static String uiDirectory;
+    private static synchronized String extractUI(android.content.Context context) throws IOException {
+        if (uiDirectory == null) {
+            File root = new File(context.getFilesDir(), "cage-mobile-ui");
+            copyAssets(context.getAssets(), "mobile-ui", root);
+            uiDirectory = root.getAbsolutePath();
+        }
+        return uiDirectory;
     }
     private static void copyAssets(AssetManager assets, String path, File dest) throws IOException {
         String[] children = assets.list(path);
@@ -921,7 +934,7 @@ public final class MainActivity extends Activity {
     }
     // <input type="file">: the system picker with the page's accept types, plus the camera for images.
     private void chooseFiles(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
-        if (pendingFiles != null) pendingFiles.onReceiveValue(null);
+        pickerOwner = browser;
         pendingFiles = callback;
         java.util.List<String> types = new java.util.ArrayList<>();
         for (String accept : params.getAcceptTypes()) {
@@ -979,7 +992,7 @@ public final class MainActivity extends Activity {
     private void deliverFiles(int result, Intent data) {
         ValueCallback<Uri[]> callback = pendingFiles;
         File photo = pendingPhoto;
-        pendingFiles = null; pendingPhoto = null;
+        pickerOwner = null; pendingFiles = null; pendingPhoto = null; pendingPicker = null;
         if (callback == null) return;
         Uri[] files = null;
         if (result == RESULT_OK) {
@@ -997,7 +1010,8 @@ public final class MainActivity extends Activity {
         boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
         launchPicker(granted, granted);
     }
-    private void createBrowser(ConnectedDevice connected) {
+    private void createBrowser(ConnectedDevice connected, boolean archivedEntry) {
+        if (background) worker.execute(connected.client::suspend);
         WebView view = new WebView(this);
         connected.view = view;
         // Same as the page background, so loading never flashes white.
@@ -1036,16 +1050,13 @@ public final class MainActivity extends Activity {
         });
         view.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView w, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (w != browser || !viewingWorkspace || w.getUrl() == null || !allowed(Uri.parse(w.getUrl()), port)) return false;
+                if (pendingFiles != null || w != browser || !viewingWorkspace || w.getUrl() == null || !allowed(Uri.parse(w.getUrl()), port)) return false;
                 chooseFiles(callback, params);
                 return true;
             }
         });
         Uri launch = connected.launch;
-        if (openArchivedAfterConnect) {
-            launch = launch.buildUpon().appendQueryParameter("page", "archived").build();
-            openArchivedAfterConnect = false;
-        }
+        if (archivedEntry) launch = launch.buildUpon().appendQueryParameter("page", "archived").build();
         view.loadUrl(launch.toString());
     }
     private void openArchivedSessions() {
@@ -1066,7 +1077,9 @@ public final class MainActivity extends Activity {
         if (browser.getParent() instanceof android.view.ViewGroup)
             ((android.view.ViewGroup)browser.getParent()).removeView(browser);
         pane.addView(browser, new LinearLayout.LayoutParams(-1,0,1));
-        setContentView(pane); insets(pane); browser.onResume(); broadcastDevices();
+        setContentView(pane); insets(pane);
+        if (resumed) browser.onResume(); else browser.onPause();
+        broadcastDevices();
     }
     private void confirmDisconnect(ConnectedDevice selected) {
         Dialog dialog = new Dialog(this);
@@ -1088,14 +1101,18 @@ public final class MainActivity extends Activity {
         if (window != null) window.setLayout(-1,-2);
     }
     private static void close(Client c) { if (c!=null) try { c.close(); } catch (Exception ignored) { } }
-    private void disconnectDevice(ConnectedDevice connected) {
-        if (connections.remove(connected.hostKey) == null) return;
+    private void closeDevice(ConnectedDevice connected) {
+        if (pickerOwner == connected.view) deliverFiles(RESULT_CANCELED, null);
         if (connected.script != null) connected.script.remove();
         connected.view.stopLoading();
         if (connected.view.getParent() instanceof android.view.ViewGroup)
             ((android.view.ViewGroup)connected.view.getParent()).removeView(connected.view);
         connected.view.destroy();
         worker.execute(() -> close(connected.client));
+    }
+    private void disconnectDevice(ConnectedDevice connected) {
+        if (!connections.remove(connected.hostKey, connected)) return;
+        closeDevice(connected);
         if (activeDevice == connected) {
             browser = null; activeDevice = null;
             if (viewingWorkspace) showSetup();
@@ -1105,20 +1122,41 @@ public final class MainActivity extends Activity {
     }
     private void endSession() {
         ++generation; invitation = null;
-        for (ConnectedDevice connected : new java.util.ArrayList<>(connections.values())) {
-            if (connected.script != null) connected.script.remove();
-            connected.view.stopLoading(); connected.view.destroy();
-            worker.execute(() -> close(connected.client));
-        }
+        for (ConnectedDevice connected : new java.util.ArrayList<>(connections.values())) closeDevice(connected);
         connections.clear(); browser = null; activeDevice = null;
     }
+    @Override protected void onStop() {
+        background = true;
+        ++lifecycleGeneration;
+        for (ConnectedDevice device : connections.values()) worker.execute(device.client::suspend);
+        super.onStop();
+    }
+    @Override protected void onStart() {
+        super.onStart();
+        if (!background) return;
+        background = false;
+        int turn = ++lifecycleGeneration;
+        for (ConnectedDevice device : connections.values()) worker.execute(() -> {
+            boolean restored = device.client.resume();
+            runOnUiThread(() -> {
+                if (turn != lifecycleGeneration || connections.get(device.hostKey) != device) return;
+                if (restored) device.view.evaluateJavascript("window.dispatchEvent(new Event('online'))", null);
+                else {
+                    disconnectDevice(device);
+                    status.setText("设备连接已失效，请重新连接。");
+                }
+            });
+        });
+    }
     @Override protected void onPause() {
+        resumed = false;
         updates.pause();
         if (viewingWorkspace && browser != null) browser.onPause();
         super.onPause();
     }
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         updates.resume();
         if (viewingWorkspace && browser != null) browser.onResume();
     }
@@ -1193,10 +1231,13 @@ public final class MainActivity extends Activity {
                 try { servers.save(account, remember ? password : null); stored = true; } catch (Exception e) { stored = false; }
                 boolean saved = stored;
                 runOnUiThread(() -> {
-                    if (attempt != generation || isDestroyed()) { serverWorker.execute(tenant::close); return; }
+                    if (attempt != generation || isDestroyed()) { java.util.concurrent.CompletableFuture.runAsync(tenant::close); return; }
                     setConnecting(false);
                     Tenant old = tenants.put(account.id(), tenant);
-                    if (old != null && old != tenant) serverWorker.execute(old::close);
+                    if (old != null && old != tenant) {
+                        disconnectMachines(account);
+                        serverWorker.execute(old::close);
+                    }
                     showMachines(account);
                     if (!saved) status.setText("已登录，但无法在这台手机上保存服务器。");
                 });
@@ -1206,13 +1247,21 @@ public final class MainActivity extends Activity {
     private void signInSaved(ServerAccounts.Account account) {
         if (busy) return;
         if (tenants.containsKey(account.id())) { showMachines(account); return; }
-        String password = servers.password(account);
-        if (password == null) {
-            serverPortalField.setText(account.portal); serverUserField.setText(account.user);
-            serverPasswordField.requestFocus(); status.setText("请输入 " + account.user + " 的密码。");
-            return;
-        }
-        signInServer(account.portal, account.user, password, true);
+        int attempt = ++generation;
+        setConnecting(true);
+        serverWorker.execute(() -> {
+            String password = servers.password(account);
+            runOnUiThread(() -> {
+                if (attempt != generation || isDestroyed()) return;
+                setConnecting(false);
+                if (password != null) signInServer(account.portal, account.user, password, true);
+                else {
+                    serverPortalField.setText(account.portal); serverUserField.setText(account.user);
+                    serverPasswordField.setText(""); serverPasswordField.requestFocus();
+                    status.setText("请输入 " + account.user + " 的密码。");
+                }
+            });
+        });
     }
     private static String serverKey(ServerAccounts.Account account, String vm) { return "server\n" + account.id() + "\n" + vm; }
     private static String stateLabel(String state) {
@@ -1310,29 +1359,31 @@ public final class MainActivity extends Activity {
         serverWorker.execute(() -> {
             Client opened = null;
             try {
-                String directory = extractUI();
+                String directory = extractUI(getApplicationContext());
                 opened = tenant.openVirtualMachine(id);
                 Uri url = Uri.parse(opened.startUI(directory));
                 if (!"http".equals(url.getScheme()) || !"127.0.0.1".equals(url.getHost()) || url.getPort()<1 || url.getUserInfo()!=null) throw new IOException();
                 Client connected = opened;
                 runOnUiThread(() -> {
-                    if (attempt != generation || isDestroyed()) { close(connected); return; }
+                    if (attempt != generation || isDestroyed()) { java.util.concurrent.CompletableFuture.runAsync(() -> close(connected)); return; }
                     setConnecting(false);
                     ConnectedDevice next = new ConnectedDevice(serverKey(account, id), connected, url, name);
                     next.account = account.id();
                     connections.put(next.hostKey, next);
-                    createBrowser(next);
+                    createBrowser(next, false);
                     enterDevice(next);
-                    broadcastDevices();
                 });
             } catch (Exception e) { close(opened); failServer(attempt, e, "无法打开虚拟机，请稍后重试。"); }
         });
     }
     // Signing out revokes the server's VM sessions, so their workbenches close too.
-    private void signOutServer(ServerAccounts.Account account) {
-        ++generation;
+    private void disconnectMachines(ServerAccounts.Account account) {
         for (ConnectedDevice connected : new java.util.ArrayList<>(connections.values()))
             if (account.id().equals(connected.account)) disconnectDevice(connected);
+    }
+    private void signOutServer(ServerAccounts.Account account) {
+        ++generation;
+        disconnectMachines(account);
         Tenant tenant = tenants.remove(account.id());
         if (tenant != null) serverWorker.execute(tenant::close);
     }

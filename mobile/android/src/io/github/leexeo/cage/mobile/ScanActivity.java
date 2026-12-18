@@ -111,12 +111,12 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
         } catch(ReaderException ignored){return null;} finally {reader.reset();}
     }
     @Override public void onPreviewFrame(byte[] data,Camera source){
-        if(data==null || isFinishing() || finished)return;
+        if(data==null || source!=camera || isFinishing() || finished)return;
         int width=previewWidth, height=previewHeight;
         decoder.post(() -> {
             String code=decode(data,width,height);
             runOnUiThread(() -> {
-                if(finished || isFinishing() || isDestroyed())return;
+                if(source!=camera || !resumed || finished || isFinishing() || isDestroyed())return;
                 if(code!=null){
                     if(code.startsWith("CAGE1:") && code.length()<=4096){
                         finished=true;finder.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
@@ -124,7 +124,7 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
                     }
                     message.setText("请扫描 Super Cage 配对二维码\n在电脑「设置 → 远程连接」中生成");
                 }
-                if(camera==source)source.addCallbackBuffer(data);
+                source.addCallbackBuffer(data);
             });
         });
     }

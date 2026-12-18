@@ -99,7 +99,6 @@ final class ServerModel: ObservableObject {
         catch { status = "无法读取已保存的服务器，请解锁手机后重新打开。" }
     }
     var signedIn: Bool { current.map {sessions[$0.id] != nil} ?? false }
-    func hasPassword(_ account: ServerAccount) -> Bool { ((try? ServerKeychain.password(account)) ?? nil) != nil }
     private func begin(_ text: String) -> Int {
         generation += 1; busy = true; status = text
         return generation
@@ -135,16 +134,24 @@ final class ServerModel: ObservableObject {
             }
         }
     }
-    /// Signs in to a saved account with its remembered password. Returns false
-    /// when the password was not kept, so the caller asks for it.
-    @discardableResult func signIn(saved account: ServerAccount) -> Bool {
-        if sessions[account.id] != nil { current = account; refresh(); return true }
-        guard let password = (try? ServerKeychain.password(account)) ?? nil else { return false }
-        signIn(portal: account.portal, user: account.user, password: password, remember: true)
-        return true
+    func signIn(saved account: ServerAccount, needsPassword: @escaping () -> Void) {
+        guard !busy else { return }
+        if sessions[account.id] != nil { current = account; refresh(); return }
+        let attempt = begin("正在读取服务器账户…")
+        queue.async {
+            let password = try? ServerKeychain.password(account)
+            DispatchQueue.main.async {
+                guard self.finish(attempt) else { return }
+                guard let password else { needsPassword(); return }
+                self.signIn(portal: account.portal, user: account.user, password: password, remember: true)
+            }
+        }
     }
     private func signedIn(_ account: ServerAccount, _ server: CMServer) {
-        if let old = sessions[account.id], old !== server { queue.async { old.close() } }
+        if let old = sessions[account.id], old !== server {
+            connections?.disconnectServer(account)
+            queue.async { old.close() }
+        }
         sessions[account.id] = server
         current = account; vms = []; status = ""
         refresh()
@@ -212,11 +219,13 @@ final class ServerModel: ObservableObject {
         guard opening != nil else {return}
         generation += 1; busy = false; opening = nil; status = "已取消打开。"
     }
-    func leave() { current = nil; vms = []; status = "" }
+    func leave() {
+        generation += 1; busy = false; opening = nil
+        current = nil; vms = []; status = ""
+    }
     /// Signing out revokes the server's VM sessions, so their workbenches close too.
     func signOut() {
         guard let account = current else {return}
-        generation += 1; busy = false; opening = nil
         connections?.disconnectServer(account)
         if let server = sessions.removeValue(forKey: account.id) { queue.async { server.close() } }
         leave()
@@ -273,7 +282,7 @@ struct ServerSheet: View {
                 Section("已保存的服务器") {
                     ForEach(model.accounts) {account in
                         Button {
-                            if !model.signIn(saved: account) {
+                            model.signIn(saved: account) {
                                 portal = account.portal; user = account.user; password = ""
                                 model.status = "请输入 " + account.user + " 的密码。"
                             }

@@ -74,18 +74,18 @@ final class ConnectionModel: ObservableObject {
     private var imported: HostAccess?
     private var trusted: Host?
     private var generation = 0
-    private var openArchivedAfterConnect = false
     private let trustKey = "independently-verified-host-v1"
     private let linkQueue = DispatchQueue(label: "CageMobile.connection")
     var canForget: Bool { trusted != nil }
     var canConnect: Bool { !connecting && !needsTrust && !fingerprint.isEmpty && (hasInvitation || hasSaved) }
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: trustKey), let host = try? JSONDecoder().decode(Host.self, from: data) {
+        if let data = UserDefaults.standard.data(forKey: trustKey), let host = try? JSONDecoder().decode(Host.self, from: data),
+           (try? Host(relay: host.relay, pin: host.pin)) == host {
             trusted = host; relay = host.relay; pin = host.pin
         }
         do {
-            if let saved = try HostKeychain.read() {
+            if let saved = try HostKeychain.read(host: trusted) {
                 trusted = saved.host; relay = saved.host.relay; pin = saved.host.pin; hasSaved = true
             }
         } catch {
@@ -119,6 +119,7 @@ final class ConnectionModel: ObservableObject {
                 do {
                     let saved = try result.get()
                     try HostKeychain.write(saved)
+                    UserDefaults.standard.set(try JSONEncoder().encode(saved.host), forKey: self.trustKey)
                     UserDefaults.standard.set(saved.host.relay,forKey:"preferred-relay")
                     self.trusted = saved.host; self.pin = saved.host.pin; self.relay = saved.host.relay
                     self.imported = nil; self.invitation = nil; self.hasInvitation = false
@@ -158,18 +159,28 @@ final class ConnectionModel: ObservableObject {
     }
     func loadInvitation(_ file: URL) {
         invitation = nil; imported = nil; needsTrust = false; hasInvitation = false; verified = false
-        do {
-            switch try ConnectionFile.load(file) {
-            case .temporary(let room):
-                invitation = room; hasInvitation = true; status = "已导入本次临时邀请。"
-            case .persistent(let saved):
-                imported = saved; needsTrust = true; relay = saved.host.relay; pin = saved.host.pin
-                status = "请与电脑上独立显示的指纹核对，再保存这台主机。"
+        connecting = true; generation += 1
+        let attempt = generation
+        linkQueue.async {
+            let result = Result { try ConnectionFile.load(file) }
+            DispatchQueue.main.async {
+                guard self.generation == attempt else { return }
+                self.connecting = false
+                switch result {
+                case .success(.temporary(let room)):
+                    self.invitation = room; self.hasInvitation = true; self.status = "已导入本次临时邀请。"
+                case .success(.persistent(let saved)):
+                    self.imported = saved; self.needsTrust = true; self.relay = saved.host.relay; self.pin = saved.host.pin
+                    self.status = "请与电脑上独立显示的指纹核对，再保存这台主机。"
+                case .failure: self.status = "文件无效或临时邀请已过期，请重新导入。"
+                }
             }
-        } catch { status = "文件无效或临时邀请已过期，请重新导入。" }
+        }
     }
     func forget() {
-        do { try HostKeychain.forget(host: trusted) } catch { status = "移除未完成，请解锁手机后重试。"; return }
+        guard let host = trusted else { return }
+        do { try HostKeychain.forget(host: host) } catch { status = "移除未完成，请解锁手机后重试。"; return }
+        disconnectDevice(host.relay + "|" + host.pin)
         UserDefaults.standard.removeObject(forKey: trustKey)
         trusted = nil; imported = nil; invitation = nil; relay = UserDefaults.standard.string(forKey:"preferred-relay") ?? CMConnection.defaultRelay(); pin = ""
         hasSaved = false; needsTrust = false; verified = false; hasInvitation = false
@@ -182,11 +193,9 @@ final class ConnectionModel: ObservableObject {
         guard !connecting, !needsTrust, let host = trusted else {
             status = "请先核对并保存这台主机。"; return
         }
-        openArchivedAfterConnect = openArchived
         if let existing = devices.first(where: {$0.id == host.relay + "|" + host.pin}) {
             selectDevice(existing.id)
-            if openArchivedAfterConnect {
-                openArchivedAfterConnect = false
+            if openArchived {
                 existing.webView.evaluateJavaScript("window.dispatchEvent(new Event('cage-open-archives'))")
             }
             return
@@ -217,7 +226,7 @@ final class ConnectionModel: ObservableObject {
                     if self.didBackground {
                         self.linkQueue.async { session.suspend() }
                     }
-                    self.addDevice(session, host: host)
+                    self.addDevice(session, host: host, openArchived: openArchived)
                 case .failure(let error): self.status = error.localizedDescription
                 }
             }
@@ -262,8 +271,8 @@ final class ConnectionModel: ObservableObject {
         guard !name.isEmpty, devices[index].name != name else {return}
         devices[index].name = String(name.prefix(120)); publishDevices()
     }
-    private func addDevice(_ connection: CMConnection, host: Host) {
-        addDevice(connection, id: host.relay + "|" + host.pin, name: "已连接电脑", host: host, account: nil)
+    private func addDevice(_ connection: CMConnection, host: Host, openArchived: Bool = false) {
+        addDevice(connection, id: host.relay + "|" + host.pin, name: "已连接电脑", host: host, account: nil, openArchived: openArchived)
     }
     func addServerDevice(_ connection: CMConnection, id: String, name: String, account: ServerAccount) {
         if devices.contains(where: {$0.id == id}) {disconnectDevice(id)}
@@ -273,7 +282,7 @@ final class ConnectionModel: ObservableObject {
     func disconnectServer(_ account: ServerAccount) {
         for device in devices where device.account == account {disconnectDevice(device.id)}
     }
-    private func addDevice(_ connection: CMConnection, id: String, name: String, host: Host?, account: ServerAccount?) {
+    private func addDevice(_ connection: CMConnection, id: String, name: String, host: Host?, account: ServerAccount?, openArchived: Bool = false) {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
@@ -291,11 +300,10 @@ final class ConnectionModel: ObservableObject {
         devices.append(ConnectedDevice(id: id, name: name, host: host, connection: connection, webView: web, account: account))
         selectDevice(id)
         var launch = connection.launchURL
-        if openArchivedAfterConnect {
+        if openArchived {
             var parts = URLComponents(url: launch, resolvingAgainstBaseURL: false)!
             parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: "page", value: "archived")]
             launch = parts.url!
-            openArchivedAfterConnect = false
         }
         web.load(URLRequest(url: launch))
     }
