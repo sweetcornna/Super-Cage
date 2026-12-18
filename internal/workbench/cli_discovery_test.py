@@ -40,7 +40,8 @@ class DiscoveryTests(unittest.TestCase):
         claude.write_text("#!/bin/sh\necho run >> %s\ncat %s\n" % (self.runs, self.agents))
         claude.chmod(0o700)
         env = {**os.environ, "HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(self.config), "PATH": str(self.bin) + ":/usr/bin:/bin"}
-        environment = patch.dict(os.environ, env)
+        env.pop("CODEX_HOME", None)
+        environment = patch.dict(os.environ, env, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
         self.root = self.home / ".local/share/cage/cli-channels"
