@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -247,7 +248,7 @@ func allowedURL(u *url.URL, redirect bool) bool {
 		}
 		return false
 	case "github.com":
-		return strings.HasPrefix(u.Path, "/"+repository+"/releases/download/") && !strings.Contains(u.Path, "/../")
+		return strings.HasPrefix(u.Path, "/"+repository+"/releases/download/") && path.Clean(u.Path) == u.Path && !strings.ContainsAny(u.Path, `\`) && u.RawPath == ""
 	case "release-assets.githubusercontent.com", "objects.githubusercontent.com":
 		return redirect
 	}
@@ -413,11 +414,19 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 		return err
 	}
 	partial := path + "." + digest[:16] + ".part"
-	if entries, err := os.ReadDir(filepath.Dir(path)); err == nil {
+	dir, prefix, current := filepath.Dir(path), filepath.Base(path)+".", filepath.Base(partial)
+	if entries, err := os.ReadDir(dir); err == nil {
 		for _, entry := range entries {
-			other := filepath.Join(filepath.Dir(path), entry.Name())
-			if strings.HasSuffix(other, ".part") && other != partial {
-				_ = os.Remove(other)
+			name := entry.Name()
+			id, ok := strings.CutPrefix(name, prefix)
+			if !ok || !entry.Type().IsRegular() || name == current {
+				continue
+			}
+			id, ok = strings.CutSuffix(id, ".part")
+			if ok && len(id) == 16 {
+				if _, err := hex.DecodeString(id); err == nil {
+					_ = os.Remove(filepath.Join(dir, name))
+				}
 			}
 		}
 	}
@@ -429,7 +438,12 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 	var offset int64
 	if st, err := os.Lstat(partial); err == nil && st.Mode().IsRegular() && st.Size() <= a.Size {
 		if f, err = os.OpenFile(partial, os.O_RDWR, 0600); err == nil {
-			if offset, err = io.Copy(hash, f); err != nil || offset != st.Size() {
+			opened, statErr := f.Stat()
+			same := statErr == nil && os.SameFile(st, opened)
+			if same {
+				offset, err = io.Copy(hash, io.LimitReader(f, st.Size()+1))
+			}
+			if !same || err != nil || offset != st.Size() {
 				f.Close()
 				f = nil
 			}
@@ -489,8 +503,9 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 			expected := a.Size
 			if resp.StatusCode == http.StatusPartialContent {
 				expected = a.Size - offset
-				if !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", offset)) {
-					err = errors.New("更新源返回了错误的续传位置")
+				ranges := resp.Header.Values("Content-Range")
+				if len(ranges) != 1 || ranges[0] != fmt.Sprintf("bytes %d-%d/%d", offset, a.Size-1, a.Size) {
+					err = &integrityError{errors.New("更新源返回了错误的续传位置")}
 				}
 			} else if offset > 0 {
 				err = restart()
@@ -543,8 +558,16 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 	if err := f.Sync(); err != nil {
 		return errors.New("无法保存更新文件")
 	}
+	verified, err := f.Stat()
+	if err != nil {
+		return errors.New("无法读取已校验的更新文件")
+	}
 	if err := f.Close(); err != nil {
 		return errors.New("无法保存更新文件")
+	}
+	named, err := os.Lstat(partial)
+	if err != nil || !os.SameFile(verified, named) || named.Size() != a.Size {
+		return &integrityError{errors.New("已校验的更新文件被替换")}
 	}
 	if err := os.Rename(partial, path); err != nil {
 		return errors.New("无法保存更新文件")

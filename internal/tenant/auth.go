@@ -165,6 +165,9 @@ func (s *Server) revoke(key string, session *loginSession) {
 	for _, token := range session.grants {
 		delete(s.grants, token)
 	}
+	if session.ticketCount == 0 {
+		return
+	}
 	for token, ticket := range s.tickets {
 		if ticket.grant.login == session {
 			s.deleteTicket(token, ticket)
@@ -231,7 +234,9 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request, register b
 		return
 	}
 	if register {
-		if _, exists := s.store.Users[name]; exists {
+		// An update administrator is designated by username. Only an
+		// existing account may receive that authority.
+		if _, exists := s.store.Users[name]; exists || s.canSelfUpdate(name) {
 			problem(w, http.StatusConflict, "username_taken", "Username is already registered.")
 			return
 		}

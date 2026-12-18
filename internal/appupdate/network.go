@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sylvinus/agent-vm/internal/hostproxy"
@@ -37,7 +38,7 @@ type updateTransport struct {
 	hostTimeout time.Duration
 	openManaged func(context.Context) (*http.Client, error)
 	once        sync.Once
-	managed     *http.Client
+	managed     atomic.Pointer[http.Client]
 	managedErr  error
 }
 
@@ -62,19 +63,23 @@ func (t *updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := req.Context().Err(); err != nil {
 		return nil, err
 	}
-	t.once.Do(func() { t.managed, t.managedErr = t.openManaged(req.Context()) })
+	t.once.Do(func() {
+		client, err := t.openManaged(req.Context())
+		t.managedErr = err
+		t.managed.Store(client)
+	})
 	if t.managedErr != nil {
 		return nil, &networkUnavailableError{t.managedErr}
 	}
-	return t.managed.Transport.RoundTrip(req)
+	return t.managed.Load().Transport.RoundTrip(req)
 }
 
 func (t *updateTransport) CloseIdleConnections() {
 	if closer, ok := t.host.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
 	}
-	if t.managed != nil {
-		t.managed.CloseIdleConnections()
+	if client := t.managed.Load(); client != nil {
+		client.CloseIdleConnections()
 	}
 }
 

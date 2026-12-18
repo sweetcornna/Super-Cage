@@ -361,6 +361,17 @@ func TestLocalBrowserSessionAndHostHeaders(t *testing.T) {
 	if res := call("POST", "/link-session", "https://untrusted.invalid", nil, body); res.StatusCode != 403 {
 		t.Fatal("cross-origin browser obtained session")
 	}
+	ambiguous, _ := http.NewRequest("POST", origin+"/link-session", bytes.NewReader(body))
+	ambiguous.Header.Add("Origin", origin)
+	ambiguous.Header.Add("Origin", "https://untrusted.invalid")
+	denied, err := web.Client().Do(ambiguous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied.Body.Close()
+	if denied.StatusCode != 403 {
+		t.Fatal("ambiguous Origin accepted")
+	}
 	res := call("POST", "/link-session", origin, nil, body)
 	cookies := res.Cookies()
 	if res.StatusCode != 204 || len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
@@ -479,6 +490,16 @@ func TestSavedNativeClientUsesNewRoomsAndChecksHostIdentity(t *testing.T) {
 	}
 }
 
+type countingDevice struct {
+	device
+	signatures atomic.Int32
+}
+
+func (d *countingDevice) SignSHA256(hash []byte) ([]byte, error) {
+	d.signatures.Add(1)
+	return d.device.SignSHA256(hash)
+}
+
 // A phone may have a pending approval open when its network changes. Reading
 // through the same saved client must recover the transport without replaying it.
 func TestSavedClientRecoversReadAfterHostDisconnect(t *testing.T) {
@@ -487,7 +508,7 @@ func TestSavedClientRecoversReadAfterHostDisconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := device{key}
+	d := &countingDevice{device: device{key}}
 	pin, err := nativeclient.Fingerprint(d)
 	if err != nil {
 		t.Fatal(err)
@@ -523,6 +544,7 @@ func TestSavedClientRecoversReadAfterHostDisconnect(t *testing.T) {
 	if _, err := c.Request("GET", "/api/mobile/cli/projects", nil); err != nil {
 		t.Fatal(err)
 	}
+	initialSigns := d.signatures.Load()
 	drop()
 	stop := start(true)
 	defer stop()
@@ -548,6 +570,9 @@ func TestSavedClientRecoversReadAfterHostDisconnect(t *testing.T) {
 		if err := <-results; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if d.signatures.Load()-initialSigns < 2 {
+		t.Fatal("reconnect did not sign a fresh certificate and handshake")
 	}
 	if got := f.upstream.Load() - calls; got != 2 {
 		t.Fatalf("expected only two recovered reads, got %d requests", got)

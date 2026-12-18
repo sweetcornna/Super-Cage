@@ -186,3 +186,10 @@ func TestGuestMemoryReadingToleratesMissingOptionalFiles(t *testing.T) {
 		t.Fatal("a reading without meminfo was accepted")
 	}
 }
+
+func TestIncusReasonPreservesUTF8(t *testing.T) {
+	first := strings.Repeat("x", 199)
+	if got := incusReason(first+"错", nil); got != first {
+		t.Fatal(got)
+	}
+}
