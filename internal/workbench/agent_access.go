@@ -207,7 +207,7 @@ var agentRoutes = []string{
 	"POST /api/magpie/config", "POST /api/magpie/install", "POST /api/magpie/uninstall", "POST /api/magpie/open", "POST /api/magpie/{action}",
 	"POST /api/herdr/config", "POST /api/herdr/install", "POST /api/herdr/uninstall", "POST /api/herdr/{action}", "POST /api/herdr/legacy/uninstall",
 	"POST /api/orca/config", "POST /api/orca/install", "POST /api/orca/uninstall", "POST /api/orca/sync-projects", "POST /api/orca/{action}",
-	"POST /api/proxy/{action}", "POST /api/proxy/delay", "POST /api/safety/check", "POST /api/safety/close", "POST /api/tailscale/{action}",
+	"POST /api/proxy/{action}", "POST /api/proxy/delay", "POST /api/proxy/retest", "POST /api/safety/check", "POST /api/safety/close", "POST /api/tailscale/{action}",
 	"DELETE /api/mobile-pair", "DELETE /api/devices/invite", "DELETE /api/devices/{id}",
 	"POST /api/mobile/browser/open", "POST /api/mobile/browser/favorites", "POST /api/mobile/browser/{id}/action", "POST /api/mobile/browser/{id}/close",
 	"POST /api/mobile/cli/sessions", "POST /api/mobile/cli/sessions/{id}/account", "POST /api/mobile/cli/sessions/{id}/approval",
