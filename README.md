@@ -7,25 +7,28 @@
 
 <h1>Super Cage</h1>
 
-<p><strong>面向 Claude Code 与 Codex 的防封号全链路隔离工作台</strong></p>
+<p><strong>为 Claude Code 和 Codex 准备的隔离开发工作台</strong></p>
 
-<p>在独立虚拟机或容器中运行浏览器、终端、编辑器与 Claude Desktop，默认强代理、先检查再放行、支持单机与多租户集群。</p>
+<p>在同一个隔离环境里写代码、开终端、用浏览器预览。外网先检查再放行，离开电脑也能用手机接续。</p>
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="许可：MIT" /></a>
   <a href="https://github.com/sweetcornna/Super-Cage/releases/latest"><img src="https://img.shields.io/github/v/release/sweetcornna/Super-Cage?label=release" alt="最新版本" /></a>
+  <a href="https://github.com/sweetcornna/Super-Cage/actions/workflows/ci.yml"><img src="https://github.com/sweetcornna/Super-Cage/actions/workflows/ci.yml/badge.svg?branch=main" alt="main 分支 CI" /></a>
+  <a href="https://github.com/sweetcornna/Super-Cage/releases"><img src="https://img.shields.io/github/downloads/sweetcornna/Super-Cage/total?label=downloads" alt="发布附件总下载量" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android-lightgrey" alt="支持平台" />
   <a href="#交流群"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-1135173451-12B7F5?logo=tencentqq&logoColor=white" alt="QQ 交流群：1135173451" /></a>
 </p>
 
 <p>
+  <a href="#核心亮点">特性</a> ·
   <a href="#防封号与隔离设计">防封号与隔离</a> ·
-  <a href="#核心功能">核心功能</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#文档导航">文档</a> ·
   <a href="#从源码构建">源码构建</a> ·
-  <a href="#交流群">交流群</a> ·
-  <a href="#许可与致谢">许可与致谢</a>
+  <a href="#参与贡献与开发规范">参与贡献</a> ·
+  <a href="#更新日志与版本策略">更新日志</a> ·
+  <a href="#交流群">社区</a>
 </p>
 
 <img src="docs/images/readme/workbench.png" alt="Super Cage 桌面工作台：左侧是项目和终端，中间是环境里的终端在运行开发服务器，右侧是同一环境里的浏览器打开 localhost:3000 的登录页" width="880" />
@@ -34,28 +37,34 @@
 
 ---
 
-## 概览
+## 核心亮点
 
-**Super Cage** 提供 **桌面版**（macOS、Windows、Linux）、**Linux 服务器多租户版**（标准虚拟机版 / 无虚拟化容器版）以及 **移动端远程接续**（手机网页 / iOS / Android）：
+在 Super Cage 里打开一个项目，启动开发服务器，再用右侧浏览器访问 `localhost:3000`。终端、浏览器和编辑器都在同一个隔离环境里，代码改动直接写回你选中的项目目录。
 
-- **一体化隔离工作台**：将 Claude Code、Codex、终端、内置浏览器、代码编辑器与官方 Claude Desktop 集成在同一窗口，全部运行在与宿主机隔离的独立环境中（如上图：左侧项目与终端，中间启动开发服务，右侧同一环境内的浏览器直连 `localhost:3000`）。
-- **面向防封号设计**：围绕「独立环境、强代理出口、断网熔断自检、按机隔离配置」四个环节，最大程度降低因 IP 泄漏、DNS / UDP / IPv6 旁路、区域不一致或跨账号关联引发的风控与封号风险。
-- **多端无缝衔接**：服务器版为每个账号提供独立门户与多台虚拟机；外出时可通过手机浏览器或移动端 App 继续处理同一份会话与工具审批。
+| 想做什么 | Super Cage 怎么做 |
+| --- | --- |
+| [隔离开发环境](#防封号与隔离设计) | 用独立虚拟机隔开账号、浏览数据和开发工具。出口、DNS 或隔离检查未通过时，业务外网保持关闭。 |
+| [选择代理出口](docs/guide/network.md#整份最低延迟) | 内置 Mihomo，支持单节点和链式代理。**开发版**还可让整份订阅或全部来源按最低延迟自动选出口（`url-test`），也可固定最终出口，只让中转组自动切换。 |
+| [在自己的终端工作](#在本机终端中打开) | macOS 上可把工作台终端交给 Ghostty 或系统终端，也可通过 SSH 进入本机 Linux 环境。 |
+| [管理多个工作区](#门户与多虚拟机) | Linux 服务器提供多租户门户，按账号分配工作区。每台机器独立保存代理、出口规则与语言设置。 |
+| [用手机接续](#手机端与工具审批) | 用手机网页打开服务器会话，或用 iOS / Android 客户端配对电脑，查看文件、回复会话、审批工具调用。 |
+
+**开始使用**　[安装桌面版](#1-桌面版) · [部署服务器](#2-服务器版多租户网关与门户) · [连接手机](#3-手机端) · [浏览功能截图](#核心功能)
 
 ---
 
 ## 防封号与隔离设计
 
-Super Cage 采用 **默认拦截、先检后放（Fail-Closed）** 的隔离架构：
+Super Cage 通过隔离账号环境、限制共享目录和检查出口来降低意外关联风险。客机业务外网**默认关闭，检查通过后才放行（Fail-Closed）**。
 
-| 防护层面 | 设计机制 | 解决的风险 |
-| --- | --- | --- |
-| **一环境一机器** | 桌面版每个环境为本机独立虚拟机（Mac 可选 macOS / Debian / Ubuntu，Windows 使用 Hyper-V / 虚拟机监控程序平台，Linux 使用 KVM）；服务器标准版为 Incus 虚拟机，无虚拟化版为 Incus 无特权系统容器（与宿主共用内核，隔离弱于虚拟机）。 | 避免宿主机环境污染，隔离不同账号与工作区。 |
-| **最小目录共享** | 仅共享明确打开的项目目录（改动直接写回原文件）；宿主机的 Claude 登录态、浏览器 Cookie、SSH 私钥与 Git 凭据**不会自动带入环境**。 | 切断宿主机凭据与历史会话的意外关联。 |
-| **全流量强代理** | 业务外网全部经内置 **Mihomo** 核心与自备节点出站；默认仅放行公网 IPv4 TCP 且 DNS 走同一代理，**限制公网 UDP、IPv6、ICMP 以及到主机和局域网的直连**。 | 杜绝代理旁路、DNS 泄漏与本机局域网暴露。 |
-| **先检查，再放行** | 环境启动后默认关闭外网，出口 IP、DNS、浏览器配置与网络阻断等关键检查**全部通过后才放行**；任一项失败、无法确认或出口位于中国大陆时，外网保持关闭并在状态栏写明原因与下一步。 | 避免代理失效或配置失误时回退直连暴露真实 IP。 |
-| **按机独立配置** | 服务器多租户版中，每台虚拟机独立保存自身的工作台、代理订阅、节点、出口规则、DNS、时区与语言；Linux 环境支持精细清除浏览数据与重置浏览器。 | 实现“一机一号”环境独立，降低多账号关联风险。 |
-| **可控多端访问** | 手机与配对电脑仅负责显示与遥控，所有命令都在目标隔离环境内执行；配对电脑无法查看主设备的设置与账户，可在「设置 → 设备」随时撤销授权。 | 兼顾移动审批便利与权限最小化边界。 |
+| 防护范围 | 默认行为与边界 |
+| --- | --- |
+| **运行环境** | 桌面版使用独立虚拟机，具体系统组合见[客机选择指南](docs/guide/guest-systems.md#这台电脑可以选择什么)。服务器标准版使用 Incus 虚拟机，NoVirt 使用无特权系统容器，与宿主共用内核，隔离弱于虚拟机。 |
+| **文件与凭据** | 只共享明确打开的项目目录，改动直接写回原文件。主机的 Claude 登录态、浏览器 Cookie、SSH 私钥与 Git 凭据不会自动带入环境。 |
+| **网络出口** | 客机业务外网经内置 Mihomo 和自备节点出站。默认仅放行公网 IPv4 TCP，业务 DNS 走同一代理，限制公网 UDP、IPv6、ICMP 以及到主机和局域网的直连。 |
+| **联网检查** | 核对出口 IP、DNS、浏览器配置和网络阻断。关键检查失败、缺少证据或出口位于中国大陆时，外网保持关闭，状态栏提示原因。代理失效不会切回主机直连。 |
+| **账号与配置** | 服务器版每台虚拟机独立保存工作台、代理订阅、节点、出口规则、DNS、时区与语言。Linux 客机可按时间或站点清理浏览数据。 |
+| **设备授权** | 手机和配对电脑远程操作目标环境，命令在目标环境内执行。配对电脑无法查看主设备的设置与账户，可在「设置 → 设备」撤销授权。 |
 
 ```mermaid
 flowchart TB
@@ -74,6 +83,8 @@ flowchart TB
   core -- "你自己的节点" --> net
   env -. "默认拦截" .-x lan
 ```
+
+主机下载系统镜像和预备工具时遵循[主机网络设置](docs/guide/network.md#系统镜像的下载网络)。首次导入订阅时也可以明确选择通过主机下载。
 
 > [!IMPORTANT]
 > 网络与隔离检查反映的是当前配置和采样证据，可显著降低泄漏与关联风险，但**无法对任何第三方平台的风控策略或账号状态作出绝对不封号的保证**。Super Cage 不提供代理节点、Claude 订阅或 Codex 账号。
@@ -134,7 +145,7 @@ flowchart TB
 
 ## 快速开始
 
-Super Cage 支持 **桌面版**、**服务器版** 和 **手机端** 三种使用方式。无论哪种方式，都需要自行准备代理节点以及 Claude 订阅（使用 Codex 时需自备 Codex 账号）。
+第一次使用，建议从桌面版开始。请准备自己的代理节点和要使用的 Claude 或 Codex 账号。已有服务器门户或已配对的电脑，可直接看[手机端](#3-手机端)。
 
 ### 1. 桌面版
 
@@ -143,18 +154,27 @@ Super Cage 支持 **桌面版**、**服务器版** 和 **手机端** 三种使�
 | 平台 | 下载链接 | 系统要求 |
 | --- | --- | --- |
 | **macOS** | [`Super-Cage-0.1.39-macos-arm64.dmg`](https://github.com/sweetcornna/Super-Cage/releases/download/v0.1.39/Super-Cage-0.1.39-macos-arm64.dmg) | Apple Silicon，macOS 14 或更新 |
-| **Windows** | [`Super-Cage-0.1.39-windows-amd64-setup-signed.exe`](https://github.com/sweetcornna/Super-Cage/releases/download/v0.1.39/Super-Cage-0.1.39-windows-amd64-setup-signed.exe)（没有 Windows 信任的证书，SmartScreen 会提示） | Windows 10 1809 及以上版本或 Windows 11，x64 |
+| **Windows** | [`Super-Cage-0.1.39-windows-amd64-setup-signed.exe`](https://github.com/sweetcornna/Super-Cage/releases/download/v0.1.39/Super-Cage-0.1.39-windows-amd64-setup-signed.exe) | Windows 10 1809 及以上版本或 Windows 11，x64 |
 | **Linux** | [`Super-Cage-0.1.39-linux-amd64.deb`](https://github.com/sweetcornna/Super-Cage/releases/download/v0.1.39/Super-Cage-0.1.39-linux-amd64.deb) | Debian 12、Ubuntu 22.04 或 24.04，x86-64，需支持 KVM |
 
-> 暂不支持 Intel Mac、Windows ARM64 与 Linux ARM64。
+> 桌面版暂不支持 Intel Mac、Windows ARM64 与 Linux ARM64。
 
-**安装与初始化步骤：**
+**安装与初始化**
 
 1. **校验安装包**：macOS 对照 `SHA256SUMS`，Linux 桌面版对照 `SHA256SUMS-linux-desktop.txt`，Windows 安装器对照 `SHA256SUMS-windows-desktop.txt`。
+   在下载目录运行对应命令，确认输出与同一发布页校验文件中该文件名旁的 SHA-256 一致。
+
+   | 平台 | 命令 |
+   | --- | --- |
+   | macOS | `shasum -a 256 Super-Cage-0.1.39-macos-arm64.dmg` |
+   | Windows PowerShell | `Get-FileHash -Algorithm SHA256 .\Super-Cage-0.1.39-windows-amd64-setup-signed.exe` |
+   | Linux | `sha256sum Super-Cage-0.1.39-linux-amd64.deb` |
+
 2. **完成安装**：
    - **macOS**：打开 DMG 并将 `Super Cage.app` 拖入「应用程序」。自 `0.1.16` 起已完成 Developer ID 签名与 Apple 公证，后续支持应用内自动更新。
+   - **Windows**：安装器使用项目自签证书，SmartScreen 可能提示未知发布者。运行安装器后，按[Windows 指南](docs/windows.md#安装前准备)为所选客机启用虚拟化功能，系统要求时重启。
    - **Linux**：运行 `sudo apt install ./Super-Cage-0.1.39-linux-amd64.deb`；如需在本机运行隔离环境，补装 `sudo apt install qemu-system-x86 qemu-utils ovmf openssh-client iproute2 git`，并确保当前用户可读写 `/dev/kvm`。
-3. **首次引导**：创建 Super Cage 账户（密码不少于 8 位，妥善保存恢复密钥），选择客机系统与存储目录，导入自有代理（Clash/Mihomo YAML 订阅/文件，或 HTTP / SOCKS5 / SSH 节点），点击「开始安装」，待网络自检通过后即可进入工作台。
+3. **首次引导**：创建 Super Cage 账户（密码不少于 8 位，妥善保存恢复密钥），选择客机系统与存储目录，导入自有代理（Clash/Mihomo YAML 订阅或文件，或 HTTP / SOCKS5 / SSH 节点）。选好出口后点「应用代理」，再点「开始安装」。网络自检通过后即可进入工作台。
 4. **启动工作**：点击项目旁加号打开本地项目目录，选择「新建 Claude 终端」，在隔离环境内完成 Claude Code 登录。
 
 Windows 版从 `0.1.35` 起支持应用内更新，更早的版本需要先手动安装一次；Linux 版发现新版时将跳转至发布页。详见 [安装与首次启动](docs/guide/installation.md) 与 [网络与代理](docs/guide/network.md)。
@@ -244,7 +264,7 @@ Windows 版从 `0.1.35` 起支持应用内更新，更早的版本需要先手�
 
 ## 文档导航
 
-完整使用手册位于 [docs/guide](docs/guide/index.md)。手册基于当前开发构建编写，各公开安装包的功能范围请以对应发布说明为准。
+从[使用手册](docs/guide/index.md)查找操作步骤。手册包含开发版功能，Super Cage 安装包、校验文件与各版本功能范围以[本项目的发布页](https://github.com/sweetcornna/Super-Cage/releases)为准。
 
 | 分类 | 文档链接 |
 | --- | --- |
@@ -261,7 +281,7 @@ Windows 版从 `0.1.35` 起支持应用内更新，更早的版本需要先手�
 
 ### 构建依赖
 
-- **Go** `1.27.3` 或更新（同时满足 `go.mod` 与 `tools/tailnet/go.mod`）
+- **Go** 主模块要求 `1.26.10+`，完整构建建议直接安装 `1.27.3+`，同时满足 [tools/tailnet](tools/tailnet/go.mod) 的要求
 - **Node.js** `24`
 - **[uv](https://docs.astral.sh/uv/)**（用于运行 noVNC 补丁脚本）
 
@@ -271,6 +291,7 @@ Windows 版从 `0.1.35` 起支持应用内更新，更早的版本需要先手�
 # 桌面版（macOS / Linux）与自动化测试
 bash scripts/build-app.sh                        # macOS：输出 _output/Super Cage.app
 make cage-linux && make package-linux            # x86-64 Linux：输出 .deb
+make cage-ui assets tailnet-assets               # 单独跑 Go 测试前生成嵌入资源
 make test                                        # Go 单元测试
 npm --prefix ui test                             # 工作台前端测试
 
@@ -286,9 +307,25 @@ npm ci --prefix ui && bash mobile/build.sh ios   # 移动端构建（ios 或 and
 
 ---
 
+## 参与贡献与开发规范
+
+欢迎从一份可复现的问题报告、一处文档修正或一个小补丁开始。参与讨论前请阅读[社区行为准则](CODE_OF_CONDUCT.md)。
+
+- **反馈问题**　先[搜索已有 Issue](https://github.com/sweetcornna/Super-Cage/issues)，再按[对应模板](.github/ISSUE_TEMPLATE/)提交[新 Issue](https://github.com/sweetcornna/Super-Cage/issues/new/choose)。请注明版本、主机与客机系统，贴日志前移除订阅链接、令牌和配对码。
+- **提交改动**　[贡献指南](CONTRIBUTING.md)列出了代码位置、开发依赖、网络安全要求和本地检查命令。按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md)说明改动、验证结果和未实测的平台。
+- **报告漏洞**　发现隔离绕过、越权访问或凭据泄漏，请按[安全政策](SECURITY.md)私下联系维护者，勿在 Issue 或群聊中披露细节。
+
+## 更新日志与版本策略
+
+[更新日志](CHANGELOG.md)按版本列出用户可见的变化和升级步骤。`Unreleased` 收录开发中的改动。下载正式安装包、核对签名及校验文件，请前往 [GitHub Releases](https://github.com/sweetcornna/Super-Cage/releases)。
+
+项目采用[语义化版本](https://semver.org/lang/zh-CN/)，当前处于 `0.x` 开发阶段。升级前请查看兼容性说明和客机组件更新要求。维护者可参阅[发布流程与说明模板](docs/releasing.md#更新日志与-release-notes-规范)。
+
+---
+
 ## 交流群
 
-使用问题、功能建议和部署经验，欢迎到 QQ 交流群讨论。
+欢迎来 QQ 群聊聊使用问题、功能建议和部署经验。遇到能复现的问题，也请留一份[脱敏的反馈](https://github.com/sweetcornna/Super-Cage/issues/new/choose)，方便后续跟进。
 
 <p align="center">
   <a href="https://qm.qq.com/q/qUf3uBmJji"><img src="docs/images/readme/qq-group.jpg" alt="Super Cage 交流群的 QQ 二维码，群号 1135173451" width="280" /></a>
