@@ -44,21 +44,15 @@ func (c *boundedFrameConnection) Read(output []byte) (int, error) {
 // the small allowance includes Ethernet/VLAN headers above the configured MTU.
 const maxFrameSize = NetworkMTU + 64
 
-func writeFrame(writer io.Writer, frame []byte) error {
-	if len(frame) < 14 || len(frame) > maxFrameSize {
+// The TAP reader leaves the first four bytes free for the length so the
+// header and payload can be sent in a single write without a packet copy.
+func writePacket(writer io.Writer, packet []byte) error {
+	size := len(packet) - 4
+	if size < 14 || size > maxFrameSize {
 		return errors.New("invalid container Ethernet frame length")
 	}
-	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(frame)))
-	if err := writeAll(writer, header[:]); err != nil {
-		return err
-	}
-	return writeAll(writer, frame)
-}
-
-func readFrame(reader io.Reader, buffer []byte) ([]byte, error) {
-	var header [4]byte
-	return readFrameWithHeader(reader, header[:], buffer)
+	binary.BigEndian.PutUint32(packet[:4], uint32(size))
+	return writeAll(writer, packet)
 }
 
 func readFrameWithHeader(reader io.Reader, header, buffer []byte) ([]byte, error) {

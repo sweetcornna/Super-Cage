@@ -96,20 +96,16 @@ func RunTAP(ctx context.Context, input io.Reader, output io.Writer, macs ...stri
 	}
 	// The host resolver must never be inherited by the workload. Write through
 	// the engine's resolv.conf mount; do not replace the mount or a symlink.
-	info, err := os.Lstat("/etc/resolv.conf")
-	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("容器 DNS 配置必须是普通文件")
-	}
-	if err = os.WriteFile("/etc/resolv.conf", []byte("nameserver "+GatewayIP+"\noptions timeout:2 attempts:2\n"), 0644); err != nil {
+	if err = writeResolver("/etc/resolv.conf"); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
 	defer stop()
 	ended := make(chan error, 1)
 	go func() {
-		buffer := make([]byte, maxFrameSize)
+		buffer := make([]byte, maxFrameSize+4)
 		for {
-			frame, err := readFrame(input, buffer)
+			frame, err := readFrameWithHeader(input, buffer[:4], buffer[4:])
 			if err == nil {
 				var n int
 				n, err = file.Write(frame)
@@ -124,11 +120,11 @@ func RunTAP(ctx context.Context, input io.Reader, output io.Writer, macs ...stri
 			}
 		}
 	}()
-	buffer := make([]byte, maxFrameSize)
+	buffer := make([]byte, maxFrameSize+4)
 	for {
-		n, err := file.Read(buffer)
+		n, err := file.Read(buffer[4:])
 		if err == nil {
-			err = writeFrame(output, buffer[:n])
+			err = writePacket(output, buffer[:4+n])
 		}
 		if err != nil {
 			if ctx.Err() != nil {

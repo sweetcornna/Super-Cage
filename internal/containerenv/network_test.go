@@ -208,3 +208,33 @@ func TestFrameReadReusesStorageAcrossShortReads(t *testing.T) {
 		t.Fatal("frame header or payload changed")
 	}
 }
+
+func writeFrame(writer io.Writer, frame []byte) error {
+	return writePacket(writer, append(make([]byte, 4), frame...))
+}
+
+func readFrame(reader io.Reader, buffer []byte) ([]byte, error) {
+	var header [4]byte
+	return readFrameWithHeader(reader, header[:], buffer)
+}
+
+type frameWriter struct {
+	bytes.Buffer
+	writes int
+}
+
+func (w *frameWriter) Write(b []byte) (int, error) {
+	w.writes++
+	return w.Buffer.Write(b)
+}
+func TestFrameHeaderAndPayloadAreSentTogether(t *testing.T) {
+	frame := bytes.Repeat([]byte{7}, maxFrameSize)
+	var w frameWriter
+	if err := writeFrame(&w, frame); err != nil || w.writes != 1 {
+		t.Fatal(w.writes, err)
+	}
+	got, err := readFrame(&w, make([]byte, maxFrameSize))
+	if err != nil || !bytes.Equal(got, frame) {
+		t.Fatal("frame contents changed", err)
+	}
+}
