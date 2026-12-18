@@ -231,11 +231,17 @@ func (e *Egress) exchangeDNSOnce(ctx context.Context, q *dns.Msg, wire []byte) (
 		return nil, true, errors.New("incomplete DNS upstream response")
 	}
 	r := new(dns.Msg)
-	if err = r.Unpack(body); err != nil {
+	if len(body) > dns.MaxMsgSize || r.Unpack(body) != nil {
 		return nil, false, errors.New("invalid DNS upstream response")
 	}
-	if !r.Response || r.Id != q.Id {
+	if !r.Response || r.Id != q.Id || r.Opcode != q.Opcode || len(r.Question) != len(q.Question) {
 		return nil, false, errors.New("mismatched DNS upstream response")
+	}
+	for i, question := range q.Question {
+		answer := r.Question[i]
+		if !strings.EqualFold(answer.Name, question.Name) || answer.Qtype != question.Qtype || answer.Qclass != question.Qclass {
+			return nil, false, errors.New("mismatched DNS upstream question")
+		}
 	}
 	return r, false, nil
 }

@@ -3,6 +3,7 @@
 package relay
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -113,7 +114,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// Transport credentials only travel in headers. No browser-origin clients
 	// are accepted: the mobile native transport owns the TLS tunnel.
-	if r.URL.RawQuery != "" || r.Header.Get("Origin") != "" {
+	if r.URL.RawQuery != "" || len(r.Header.Values("Origin")) != 0 {
 		http.Error(w, "unsupported request", http.StatusBadRequest)
 		return
 	}
@@ -266,7 +267,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request, id, role string) {
 	defer connection.Close()
 	connection.SetReadLimit(MaxFrameSize)
 	s.mu.Lock()
-	if s.rooms[id] != room || s.closed {
+	if s.rooms[id] != room || s.closed || !time.Now().Before(room.expiresAt) {
 		s.mu.Unlock()
 		return
 	}
@@ -284,9 +285,16 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request, id, role string) {
 	// Read even before the peer joins. A waiting host can disconnect on
 	// restart, and its saved pairing must immediately be free to register again.
 	var other *websocket.Conn
+	// SetReadLimit applies across fragments. Keep a buffer per direction and
+	// publish only complete messages, even if the last fragment is invalid.
+	var message bytes.Buffer
 	for {
-		kind, data, err := connection.ReadMessage()
+		kind, reader, err := connection.NextReader()
 		if err != nil || kind != websocket.BinaryMessage {
+			return
+		}
+		message.Reset()
+		if _, err := message.ReadFrom(reader); err != nil {
 			return
 		}
 		if other == nil {
@@ -312,7 +320,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request, id, role string) {
 			return
 		}
 		_ = other.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if err := other.WriteMessage(websocket.BinaryMessage, data); err != nil {
+		if err := other.WriteMessage(websocket.BinaryMessage, message.Bytes()); err != nil {
 			return
 		}
 	}

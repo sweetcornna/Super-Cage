@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/sylvinus/agent-vm/internal/host"
 	"github.com/sylvinus/agent-vm/internal/relay"
 )
 
@@ -38,7 +39,7 @@ func TestTokenFileValidation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := filepath.Join(t.TempDir(), "token")
-			if err := os.WriteFile(name, []byte(tc.content), 0600); err != nil {
+			if err := host.WriteNewPrivateFile(name, []byte(tc.content)); err != nil {
 				t.Fatal(err)
 			}
 			got, err := readTokenFile(name)
@@ -154,5 +155,18 @@ func TestShutdownClosesPairedWebSockets(t *testing.T) {
 		if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
 			t.Fatal("WebSocket was not closed by shutdown")
 		}
+	}
+}
+
+func TestTokenRejectsSymlink(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "real")
+	if err := host.WriteNewPrivateFile(path, []byte(strings.Repeat("x", 64))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, path+".link"); err != nil {
+		t.Skip(err)
+	}
+	if _, err := readTokenFile(path + ".link"); err == nil {
+		t.Fatal("accepted symlink to token")
 	}
 }

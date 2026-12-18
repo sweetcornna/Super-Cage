@@ -19,6 +19,8 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
 	"github.com/lima-vm/lima/v2/pkg/osutil"
 	"github.com/lima-vm/lima/v2/pkg/store"
+	"github.com/sylvinus/agent-vm/internal/host"
+	"github.com/sylvinus/agent-vm/internal/paths"
 )
 
 // OldVM is a VM agent-vm 0.2 left in another Lima home.
@@ -56,6 +58,8 @@ func FindOld(old, prefix string) ([]OldVM, error) {
 // withLimaHome runs fn with LIMA_HOME set to home, as Lima's packages read
 // it, and puts it back.
 func withLimaHome(home string, fn func() error) error {
+	limaHomeMu.Lock()
+	defer limaHomeMu.Unlock()
 	saved, had := os.LookupEnv("LIMA_HOME")
 	if err := os.Setenv("LIMA_HOME", home); err != nil {
 		return err
@@ -76,12 +80,17 @@ func withLimaHome(home string, fn func() error) error {
 // temporary file; vz's identifier emptied). Its shares and the rest of its
 // config go with it. Lima's own config in old (_config) does not.
 func MoveOld(ctx context.Context, old, now, name, to string) error {
+	if !paths.Component(name) || !paths.Component(to) {
+		return os.ErrInvalid
+	}
 	src, dst := filepath.Join(old, name), filepath.Join(now, to)
 	if sock := filepath.Join(dst, filenames.LongestSock); len(sock) >= osutil.UnixPathMax {
 		return fmt.Errorf("its name is too long for %s: Lima's sockets there would need %d characters, more than %d", now, len(sock), osutil.UnixPathMax-1)
 	}
 	if _, err := os.Lstat(dst); err == nil {
 		return fmt.Errorf("%s already exists", dst)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	err := withLimaHome(old, func() error {
 		inst, err := store.Inspect(ctx, name)
@@ -107,8 +116,17 @@ func MoveOld(ctx context.Context, old, now, name, to string) error {
 		if !errors.As(err, &le) || !errors.Is(le.Err, syscall.EXDEV) {
 			return err
 		}
-		if err := copyTree(src, dst); err != nil {
-			os.RemoveAll(dst)
+		// Never merge into or remove a destination created by another
+		// migration. Publish only a complete copy on the new volume.
+		tmp, err := os.MkdirTemp(now, ".migrate-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if err := copyTree(src, tmp); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, dst); err != nil {
 			return err
 		}
 		if err := os.RemoveAll(src); err != nil {
@@ -140,7 +158,7 @@ func tidyMoved(dir string) error {
 				return fs.SkipDir
 			}
 		case slices.Contains(filenames.NullifyOnClone, base):
-			return os.WriteFile(p, nil, 0o666)
+			return host.WritePrivateFile(p, nil)
 		}
 		return nil
 	})

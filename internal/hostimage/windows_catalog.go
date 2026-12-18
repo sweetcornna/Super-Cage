@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+func microsoftCatalogHost(host string) bool {
+	return strings.HasSuffix(host, ".delivery.mp.microsoft.com") || host == "download.microsoft.com" || host == "download.windowsupdate.com"
+}
+
 // The Microsoft service publishes a SHA-256-authenticated CAB containing the
 // current MCT catalog. Discovery sends only the OS build and architecture.
 func currentWindowsCatalog(ctx context.Context, client *http.Client, host Identity) (windowsMediaCatalog, error) {
@@ -67,7 +71,7 @@ func currentWindowsCatalog(ctx context.Context, client *http.Client, host Identi
 		address, err := url.Parse(file.URL)
 		if err != nil || address.User != nil || address.Port() != "" || address.Fragment != "" ||
 			(address.Scheme != "https" && address.Scheme != "http") ||
-			!(strings.HasSuffix(address.Hostname(), ".delivery.mp.microsoft.com") || address.Hostname() == "download.microsoft.com" || address.Hostname() == "download.windowsupdate.com") {
+			!microsoftCatalogHost(address.Hostname()) {
 			return catalog, errors.New("微软目录更新地址无法核验")
 		}
 		digest, err := base64.StdEncoding.DecodeString(file.Digest)

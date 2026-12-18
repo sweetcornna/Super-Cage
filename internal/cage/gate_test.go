@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -306,6 +307,26 @@ func TestGateControlAuthenticationAndConfigInvalidation(t *testing.T) {
 	if _, err = client.Status(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", client.record.Socket)
+	}}
+	defer transport.CloseIdleConnections()
+	for _, name := range []string{"Origin", "Authorization"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://cage/status", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+client.record.Token)
+		req.Header.Add(name, "")
+		resp, err := transport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("accepted ambiguous %s", name)
+		}
+	}
 	bad := *client
 	bad.record.Token = strings.Repeat("0", 64)
 	if _, err = bad.Status(context.Background()); err == nil {
@@ -352,5 +373,86 @@ func TestShortenedLeaseCannotExtendAuthorization(t *testing.T) {
 	}
 	if state := g.Status(); state.Mode != GateClosed || state.Reason != "检查或监测授权已到期" {
 		t.Fatalf("short lease did not close by its timer: %+v", state)
+	}
+}
+
+func TestGateRejectsFaultGrantAndLateRead(t *testing.T) {
+	g := fixtureGate(t)
+	if err := g.BeginCheck(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetFault(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Grant(fixtureSafetyReport(g)); err == nil {
+		t.Fatal("granted during outage drill")
+	}
+	fixtureGrant(t, g)
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	conn, err := g.track(&revokedReadConn{Conn: client, gate: g}, g.Status().Epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || err != ErrGateClosed {
+		t.Fatalf("read after revoke: %d, %v", n, err)
+	}
+}
+
+type revokedReadConn struct {
+	net.Conn
+	gate *EgressGate
+}
+
+func (c *revokedReadConn) Read(p []byte) (int, error) {
+	c.gate.Close("revoked during read")
+	p[0] = 'x'
+	return 1, nil
+}
+
+func TestLoadRejectsHiddenTrailingConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	data, _ := json.Marshal(DefaultConfig())
+	data = append(data, strings.Repeat(" ", (64<<10)-len(data))+"{}"...)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("accepted a second configuration after the read limit")
+	}
+}
+
+func TestGateCannotStartCheckAfterControllerStops(t *testing.T) {
+	g := fixtureGate(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	g.Close("stopped")
+	if err := g.beginCheck(ctx); err != context.Canceled || g.Status().Mode != GateClosed {
+		t.Fatal("a pending check reopened the stopped controller", err)
+	}
+}
+
+func TestGateClientRejectsConcatenatedStatus(t *testing.T) {
+	dir, err := os.MkdirTemp(gateTempDir(), "gate-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		encoder := json.NewEncoder(w)
+		_ = encoder.Encode(GateStatus{RunID: "current", Policy: SafetyPolicyVersion})
+		_ = encoder.Encode(GateStatus{RunID: "other", Policy: SafetyPolicyVersion})
+	})}
+	defer server.Close()
+	go server.Serve(listener)
+	client := GateClient{record: gateRecord{Socket: path, RunID: "current"}}
+	if _, err := client.Status(t.Context()); err == nil || !strings.Contains(err.Error(), "当前运行实例") {
+		t.Fatal("invalid status was not rejected", err)
 	}
 }

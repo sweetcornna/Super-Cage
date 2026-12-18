@@ -11,9 +11,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/sylvinus/agent-vm/internal/hostimage"
 	"github.com/sylvinus/agent-vm/internal/hostproxy"
 )
 
@@ -24,14 +26,18 @@ func prepareMacRestoreMedia(ctx context.Context, media, url, digest string, tota
 }
 
 func prepareMacRestoreMediaWithTransport(ctx context.Context, media, url, digest string, total int64, out io.Writer, transport http.RoundTripper) error {
-	if _, err := os.Stat(media); err == nil {
+	if info, err := os.Lstat(media); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("Apple 镜像缓存路径无效")
+		}
 		return verifyMacRestoreMedia(ctx, media, digest, out)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	partial := media + ".partial"
 	client := &http.Client{Transport: transport, Timeout: 2 * time.Hour, CheckRedirect: func(req *http.Request, previous []*http.Request) error {
-		if req.URL.Scheme != "https" || len(previous) >= 5 {
+		if req.URL.Scheme != "https" || req.URL.User != nil || req.URL.Port() != "" || len(previous) >= 5 ||
+			(req.URL.Host != "updates.cdn-apple.com" && req.URL.Host != "appldnld.apple.com" && req.URL.Host != "swcdn.apple.com") {
 			return errors.New("Apple 镜像重定向无效")
 		}
 		return nil
@@ -88,16 +94,16 @@ func downloadMacRestore(ctx context.Context, client *http.Client, address, parti
 	if !strings.HasPrefix(address, "https://") {
 		return errors.New("Apple 镜像必须通过 HTTPS 下载")
 	}
-	file, err := os.OpenFile(partial, os.O_CREATE|os.O_RDWR, 0600)
+	root, err := os.OpenRoot(filepath.Dir(partial))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	file, offset, err := hostimage.OpenPartial(root, filepath.Base(partial))
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	offset := info.Size()
 	if total > 0 && offset > total {
 		if err := file.Truncate(0); err != nil {
 			return err
@@ -127,9 +133,9 @@ func downloadMacRestore(ctx context.Context, client *http.Client, address, parti
 			return err
 		}
 	case http.StatusPartialContent:
-		var start, end, size int64
-		if _, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &start, &end, &size); err != nil || start != offset || end < start || total > 0 && size != total {
-			return errors.New("Apple 镜像续传范围不匹配")
+		total, err = hostimage.ResumeSize(resp, offset, total)
+		if err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("Apple 镜像下载返回 HTTP %d", resp.StatusCode)
@@ -148,7 +154,7 @@ func downloadMacRestore(ctx context.Context, client *http.Client, address, parti
 	if err != nil {
 		return err
 	}
-	if count+offset > limit || total > 0 && count+offset != total {
+	if count == 0 || count+offset > limit || total > 0 && count+offset != total {
 		return errors.New("Apple 镜像下载大小不匹配")
 	}
 	return nil
@@ -201,7 +207,11 @@ func verifyMacRestoreMedia(ctx context.Context, media, digest string, out io.Wri
 			return readErr
 		}
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != digest {
+	current, err := os.Lstat(media)
+	if err != nil || !os.SameFile(info, current) || info.Size() != current.Size() || !info.ModTime().Equal(current.ModTime()) {
+		return errors.New("校验期间 Apple 镜像发生变化")
+	}
+	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), digest) {
 		return errors.New("Apple 下载校验失败，请重试。")
 	}
 	return nil

@@ -116,13 +116,7 @@ func Origin(record ControlFile) string { return fmt.Sprintf("http://localhost:%d
 func ReadRecord(profile string) (ControlFile, error) {
 	var record ControlFile
 	path := filepath.Join(profile, "control.json")
-	if err := host.CheckPrivateFile(path); err != nil {
-		if os.IsNotExist(err) {
-			return record, ErrUnavailable
-		}
-		return record, err
-	}
-	b, err := os.ReadFile(path)
+	b, err := host.ReadPrivateFile(path)
 	if os.IsNotExist(err) {
 		return record, ErrUnavailable
 	}

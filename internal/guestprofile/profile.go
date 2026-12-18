@@ -248,24 +248,21 @@ func (p *Profile) Validate() error {
 // Load returns nil for legacy environments. A corrupt record never falls back.
 func Load(directory string) (*Profile, error) {
 	path := filepath.Join(directory, Filename)
-	info, e := os.Lstat(path)
+	f, e := host.OpenPrivateFile(path)
 	if os.IsNotExist(e) {
 		return nil, nil
 	}
 	if e != nil {
 		return nil, e
 	}
-	if info.Size() > 8192 {
-		return nil, errors.New("客机创建配置超过大小限制")
-	}
-	if e := host.CheckPrivateFile(path); e != nil {
-		return nil, e
-	}
-	f, e := os.Open(path)
+	defer f.Close()
+	info, e := f.Stat()
 	if e != nil {
 		return nil, e
 	}
-	defer f.Close()
+	if info.Size() > 8192 {
+		return nil, errors.New("客机创建配置超过大小限制")
+	}
 	d := json.NewDecoder(io.LimitReader(f, 8193))
 	d.DisallowUnknownFields()
 	var p Profile
@@ -295,26 +292,8 @@ func Create(directory string, o Options) (*Profile, error) {
 	if e != nil {
 		return nil, e
 	}
-	f, e := os.CreateTemp(directory, ".guest-profile-*")
-	if e != nil {
-		return nil, e
-	}
-	defer os.Remove(f.Name())
-	if e = host.ProtectFile(f.Name()); e == nil {
-		_, e = f.Write(append(b, '\n'))
-	}
-	if e == nil {
-		e = f.Sync()
-	}
-	closeErr := f.Close()
-	if e == nil {
-		e = closeErr
-	}
-	if e != nil {
-		return nil, e
-	}
 	// Publish the complete file exactly once. A competing installer may have won.
-	if err := os.Link(f.Name(), filepath.Join(directory, Filename)); err != nil {
+	if err := host.WriteNewPrivateFile(filepath.Join(directory, Filename), append(b, '\n')); err != nil {
 		if os.IsExist(err) {
 			return Load(directory)
 		}

@@ -12,6 +12,7 @@ import (
 // the shared netstack allocates packets or indexes the Ethernet header.
 type boundedFrameConnection struct {
 	net.Conn
+	buffer    [maxFrameSize + 4]byte
 	pending   []byte
 	sourceMAC net.HardwareAddr
 }
@@ -21,19 +22,17 @@ func (c *boundedFrameConnection) Read(output []byte) (int, error) {
 		return 0, nil
 	}
 	if len(c.pending) == 0 {
-		buffer := make([]byte, maxFrameSize+4)
-		frame, err := readFrame(c.Conn, buffer[4:])
+		buffer := c.buffer[:]
+		frame, err := readFrameWithHeader(c.Conn, buffer[:4], buffer[4:])
 		if err != nil {
 			return 0, err
 		}
-		mac := c.sourceMAC
-		if len(mac) == 0 {
-			mac, _ = net.ParseMAC(GuestMAC)
+		if len(c.sourceMAC) == 0 {
+			c.sourceMAC, _ = net.ParseMAC(GuestMAC)
 		}
-		if !bytes.Equal(frame[6:12], mac) {
+		if !bytes.Equal(frame[6:12], c.sourceMAC) {
 			return 0, errors.New("unexpected container Ethernet source")
 		}
-		binary.BigEndian.PutUint32(buffer[:4], uint32(len(frame)))
 		c.pending = buffer[:4+len(frame)]
 	}
 	n := copy(output, c.pending)
@@ -45,21 +44,19 @@ func (c *boundedFrameConnection) Read(output []byte) (int, error) {
 // the small allowance includes Ethernet/VLAN headers above the configured MTU.
 const maxFrameSize = NetworkMTU + 64
 
-func writeFrame(writer io.Writer, frame []byte) error {
-	if len(frame) < 14 || len(frame) > maxFrameSize {
+// The TAP reader leaves the first four bytes free for the length so the
+// header and payload can be sent in a single write without a packet copy.
+func writePacket(writer io.Writer, packet []byte) error {
+	size := len(packet) - 4
+	if size < 14 || size > maxFrameSize {
 		return errors.New("invalid container Ethernet frame length")
 	}
-	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(frame)))
-	if err := writeAll(writer, header[:]); err != nil {
-		return err
-	}
-	return writeAll(writer, frame)
+	binary.BigEndian.PutUint32(packet[:4], uint32(size))
+	return writeAll(writer, packet)
 }
 
-func readFrame(reader io.Reader, buffer []byte) ([]byte, error) {
-	var header [4]byte
-	if _, err := io.ReadFull(reader, header[:]); err != nil {
+func readFrameWithHeader(reader io.Reader, header, buffer []byte) ([]byte, error) {
+	if _, err := io.ReadFull(reader, header); err != nil {
 		return nil, err
 	}
 	size := binary.BigEndian.Uint32(header[:])

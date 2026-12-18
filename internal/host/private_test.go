@@ -1,6 +1,8 @@
 package host
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,5 +39,36 @@ func TestPrivateStorageProtectsNewAndReplacedRecords(t *testing.T) {
 	}
 	if err := CheckPrivateFile(dir); err == nil {
 		t.Fatal("directory accepted as credential record")
+	}
+}
+
+func TestPrivatePublicationNeverReplacesWinnerOrFollowsLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "record")
+	data := bytes.Repeat([]byte("private"), 1024)
+	if err := WriteNewPrivateFile(path, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteNewPrivateFile(path, []byte("second")); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("second publisher: %v", err)
+	}
+	if got, err := ReadPrivateFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("first record lost: %v", err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatalf("unexpected temporary files: %v, %v", files, err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Skip(err)
+	}
+	if _, err := ReadPrivateFile(link); err == nil {
+		t.Fatal("read private record through link")
+	}
+	if err := WritePrivateFile(link, []byte("replacement")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatal("overwrote link target")
 	}
 }

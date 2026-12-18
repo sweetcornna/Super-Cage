@@ -117,3 +117,21 @@ func TestMacRestoreDigestFailureDoesNotPublishMedia(t *testing.T) {
 		}
 	}
 }
+
+func TestMacRestoreRefusesLinkedMedia(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "other"), filepath.Join(dir, "image")
+	if err := os.WriteFile(target, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadMacRestore(t.Context(), http.DefaultClient, "https://updates.cdn-apple.com/image", link, 3); err == nil {
+		t.Fatal("accepted linked partial download")
+	}
+	h := sha256.Sum256([]byte("abc"))
+	if err := prepareMacRestoreMediaWithTransport(t.Context(), link, "", hex.EncodeToString(h[:]), 3, &bytes.Buffer{}, nil); err == nil {
+		t.Fatal("accepted linked restore image")
+	}
+}
