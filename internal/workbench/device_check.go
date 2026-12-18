@@ -96,7 +96,7 @@ func (v *deviceObservation) valid() bool {
 	if v.WebGL.State != "passed" && v.WebGL.State != "failed" && v.WebGL.State != "unavailable" && v.WebGL.State != "readback_blocked" {
 		return false
 	}
-	if v.Canvas.Checksum != "" && !regexp.MustCompile(`^[a-f0-9]{8}$`).MatchString(v.Canvas.Checksum) {
+	if v.Canvas.Checksum != "" && !deviceCanvasChecksum.MatchString(v.Canvas.Checksum) {
 		return false
 	}
 	if v.ClientHints != nil {
@@ -112,6 +112,8 @@ func (v *deviceObservation) valid() bool {
 	return v.Screen.Width >= 0 && v.Screen.Width <= 32768 && v.Screen.Height >= 0 && v.Screen.Height <= 32768 && v.Screen.PixelRatio >= 0 && v.Screen.PixelRatio <= 16 && v.Viewport.Width >= 0 && v.Viewport.Width <= 32768 && v.Viewport.Height >= 0 && v.Viewport.Height <= 32768
 }
 
+var deviceCanvasChecksum = regexp.MustCompile(`^[a-f0-9]{8}$`)
+var deviceDesktopVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){1,4}$`)
 var chromeMajor = regexp.MustCompile(`(?:Chrome|Chromium|Edg)/([0-9]+)\.`)
 var softwareRenderer = regexp.MustCompile(`(?i)swiftshader|llvmpipe|softpipe|software|\bwarp\b|basic render`)
 var virtualRenderer = regexp.MustCompile(`(?i)virgl|paravirtual|virtio`)
@@ -369,7 +371,7 @@ func (s *Server) deviceDesktopState(ctx context.Context) (*claudeDesktopState, e
 				state.Installed = true
 			} else if line == "running" {
 				state.Running = true
-			} else if regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){1,4}$`).MatchString(line) {
+			} else if deviceDesktopVersion.MatchString(line) {
 				state.Version = line
 			}
 		}

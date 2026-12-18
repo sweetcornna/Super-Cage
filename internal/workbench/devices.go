@@ -434,13 +434,14 @@ func (p *mobilePairing) legacyDeviceLocked() *pairedDevice {
 func (s *Server) phoneStatus(w http.ResponseWriter, r *http.Request) {
 	p := &s.phones
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	d := p.legacyDeviceLocked()
 	var device *mobilelink.DeviceInfo
 	if d != nil && d.Platform != "" {
 		device = &mobilelink.DeviceInfo{Platform: d.Platform, Model: d.Name}
 	}
-	jsonReply(w, map[string]any{"paired": d != nil, "status": p.status, "device": device, "keep_awake": p.power.state})
+	reply := map[string]any{"paired": d != nil, "status": p.status, "device": device, "keep_awake": p.power.state}
+	p.mu.Unlock()
+	jsonReply(w, reply)
 }
 
 type deviceView struct {
@@ -457,7 +458,6 @@ type deviceView struct {
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	p := &s.phones
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	views := make([]deviceView, 0, len(p.devices))
 	for _, d := range p.devices {
 		connected := d.connected && d.roomCtx != nil && d.roomCtx.Err() == nil
@@ -473,6 +473,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	case p.legacyBroken:
 		reply["problem"] = errLegacyUnreadable.Error()
 	}
+	p.mu.Unlock()
 	jsonReply(w, reply)
 }
 
@@ -854,7 +855,6 @@ func (s *Server) inviteState(w http.ResponseWriter, r *http.Request) {
 		timer.Stop()
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	reply := map[string]any{"state": "none"}
 	if invite := p.invite; invite != nil {
 		reply = map[string]any{"state": invite.state, "expires": invite.expires}
@@ -868,6 +868,7 @@ func (s *Server) inviteState(w http.ResponseWriter, r *http.Request) {
 			reply["error"] = invite.reason
 		}
 	}
+	p.mu.Unlock()
 	jsonReply(w, reply)
 }
 

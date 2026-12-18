@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
@@ -336,6 +337,40 @@ func TestImplicitHostTimezonesAreRejected(t *testing.T) {
 		c.Timezone = zone
 		if c.Validate() == nil {
 			t.Errorf("implicit timezone %q accepted", zone)
+		}
+	}
+}
+
+type statusWriter struct {
+	*httptest.ResponseRecorder
+	mu       *sync.Mutex
+	unlocked bool
+}
+
+func (w *statusWriter) Write(p []byte) (int, error) {
+	if w.mu.TryLock() {
+		w.unlocked = true
+		w.mu.Unlock()
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestStatusReleasesLocksBeforeWritingResponse(t *testing.T) {
+	s := testServer(t)
+	for _, route := range []struct {
+		path   string
+		handle http.HandlerFunc
+		mu     *sync.Mutex
+	}{
+		{"/api/status", s.status, &s.mu},
+		{"/api/mobile-pair", s.phoneStatus, &s.phones.mu},
+		{"/api/devices", s.listDevices, &s.phones.mu},
+		{"/api/devices/invite", s.inviteState, &s.phones.mu},
+	} {
+		w := &statusWriter{ResponseRecorder: httptest.NewRecorder(), mu: route.mu}
+		route.handle(w, httptest.NewRequest("GET", route.path, nil))
+		if !w.unlocked || w.Code != 200 || !json.Valid(w.Body.Bytes()) {
+			t.Fatalf("%s: unlocked=%v status=%d body=%s", route.path, w.unlocked, w.Code, w.Body)
 		}
 	}
 }
