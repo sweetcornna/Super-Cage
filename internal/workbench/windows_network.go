@@ -59,10 +59,12 @@ func (s *Server) startWindowsNetwork() error {
 		close(process.done)
 		return err
 	}
-	go func() { defer close(process.done); _ = cmd.Wait() }()
+	go func() { defer close(process.done); defer cancel(); _ = cmd.Wait() }()
 	// Publish only after the real authenticated host gate is reachable.
 	wait, cancelWait := context.WithTimeout(s.operationContext(), 30*time.Second)
 	defer cancelWait()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 	for {
 		if gate, err := s.gateClient(); err == nil {
 			if state, e := gate.Status(wait); e == nil {
@@ -77,7 +79,7 @@ func (s *Server) startWindowsNetwork() error {
 			cancel()
 			<-process.done
 			return errors.New("Windows 客机网络服务启动超时")
-		case <-time.After(100 * time.Millisecond):
+		case <-ticker.C:
 		}
 	}
 }

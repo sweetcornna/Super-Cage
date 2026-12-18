@@ -246,7 +246,9 @@ func copyDownload(ctx context.Context, cancel context.CancelFunc, body io.Reader
 			cancel()
 		}
 	}
+	mu.Lock()
 	timer = time.AfterFunc(idle, check)
+	mu.Unlock()
 	defer func() { mu.Lock(); defer mu.Unlock(); stopped = true; timer.Stop() }()
 	var received int64
 	var pending int

@@ -16,6 +16,10 @@ import (
 // Lookup queries the configured providers as needed for the measured address.
 // The caller supplies the shared proxy-only client, including for fallback.
 func Lookup(ctx context.Context, client *http.Client, address net.IP) (Location, error) {
+	// Keep the supplied proxy transport while preventing a redirect from
+	// downgrading HTTPS or changing the provider of the evidence.
+	proxy := *client
+	proxy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	providers := []struct {
 		name           string
 		url            string
@@ -32,7 +36,7 @@ func Lookup(ctx context.Context, client *http.Client, address net.IP) (Location,
 		if err := ctx.Err(); err != nil {
 			return Location{}, err
 		}
-		loc, err := queryLocation(ctx, client, provider.url, provider.requireSuccess, address)
+		loc, err := queryLocation(ctx, &proxy, provider.url, provider.requireSuccess, address)
 		if err == nil {
 			return loc, nil
 		}
@@ -76,11 +80,11 @@ func queryLocation(ctx context.Context, client *http.Client, endpoint string, re
 	if json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&v) != nil ||
 		(v.Error != nil && *v.Error) ||
 		(requireSuccess && (v.Success == nil || !*v.Success)) ||
-		net.ParseIP(v.IP) == nil || !net.ParseIP(v.IP).Equal(address) {
+		v.IP != address.String() {
 		return Location{}, errors.New("响应无效或 IP 不匹配")
 	}
 	country := strings.ToUpper(strings.TrimSpace(v.CountryCode))
-	if len(country) != 2 || country[0] < 'A' || country[0] > 'Z' || country[1] < 'A' || country[1] > 'Z' {
+	if !validCountryCode(country) || country == "ZZ" || country == "XX" {
 		return Location{}, errors.New("缺少有效国家或地区")
 	}
 	// 同时兼容字符串时区（如 IP.SB/ipwhois.app/GeoJS/ipapi.co）与对象格式（ipwho.is 的 timezone.id）

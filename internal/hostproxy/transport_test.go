@@ -205,3 +205,15 @@ func TestLiveSystemProxyDownload(t *testing.T) {
 		t.Logf("official system image HTTP %d, received %d bytes through %s", resp.StatusCode, count, peer)
 	}
 }
+
+func TestProxyWhitespaceDoesNotBypassHost(t *testing.T) {
+	req, _ := http.NewRequest("GET", "https://official.invalid/image", nil)
+	const padded = "  http://127.0.0.1:7890 "
+	tr := transport(&httpproxy.Config{HTTPSProxy: padded}, nil)
+	if u, err := tr.Proxy(req); err != nil || u == nil || u.Host != "127.0.0.1:7890" {
+		t.Fatal("env route", u, err)
+	}
+	if u, err := staticProxy(req, "", padded, ""); err != nil || u == nil || u.Host != "127.0.0.1:7890" {
+		t.Fatal("static route", u, err)
+	}
+}

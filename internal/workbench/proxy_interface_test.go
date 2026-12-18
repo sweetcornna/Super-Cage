@@ -115,3 +115,16 @@ func TestMissingPhysicalInterfaceClosesGateWithoutUnboundFallback(t *testing.T) 
 		t.Fatal("missing uplink removed the existing binding")
 	}
 }
+
+func TestProxyNetworkRebindKeepsOutageWhenQueueClosed(t *testing.T) {
+	s, _ := interfaceMonitorServer(t)
+	s.proxyNetworkLost = true
+	s.closing = true
+	prev := physicalProxyInterface
+	t.Cleanup(func() { physicalProxyInterface = prev })
+	physicalProxyInterface = onEn0
+	s.monitorProxyInterface()
+	if !s.proxyNetworkLost || s.busy() {
+		t.Fatal("rejected job consumed outage")
+	}
+}
