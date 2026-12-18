@@ -22,6 +22,7 @@ async function requestAPI(path, { body, signal, keepalive, frame } = {}) {
     if (signal?.aborted) throw error;
     throw new Error(connectionErrorMessage(path), { cause: error });
   }
+  signal?.throwIfAborted();
   if (!response.ok) {
     let message;
     const isPlainText = (response.headers.get("Content-Type") || "").startsWith("text/plain");
@@ -42,19 +43,15 @@ async function requestAPI(path, { body, signal, keepalive, frame } = {}) {
   }
   if (response.status === 204) return null;
   const invalid = error => new Error("读取结果失败：Super Cage 返回的数据格式无效。请重新读取；持续出现时从电脑上的 Super Cage 导出诊断包。", { cause: error });
-  if (frame) {
-    // A frame read may answer with a JPEG body whose metadata is one header.
-    // The marker tells the page that this host also understands negotiated reads.
-    const stream = response.headers.get("X-Cage-Frame-Stream") === "1";
-    if ((response.headers.get("Content-Type") || "").startsWith("image/jpeg")) {
-      try { return { stream, blob: await response.blob(), meta: response.headers.get("X-Cage-Frame") || "" }; }
-      catch (error) { throw invalid(error); }
-    }
-    try { return { stream, json: await response.json() }; }
-    catch (error) { throw invalid(error); }
-  }
-  try { return await response.json(); }
-  catch (error) { throw invalid(error); }
+  // A frame can be JSON or a JPEG with its metadata in a header.
+  const jpeg = frame && (response.headers.get("Content-Type") || "").startsWith("image/jpeg");
+  let value;
+  try { value = jpeg ? await response.blob() : await response.json(); }
+  catch (error) { signal?.throwIfAborted(); throw invalid(error); }
+  signal?.throwIfAborted();
+  if (!frame) return value;
+  const stream = response.headers.get("X-Cage-Frame-Stream") === "1";
+  return jpeg ? { stream, blob: value, meta: response.headers.get("X-Cage-Frame") || "" } : { stream, json: value };
 }
 
 export const request = (path, options) => requestAPI("/api/mobile/cli" + path, options);

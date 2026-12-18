@@ -61,3 +61,11 @@ export function agentInstallSource(runtime) {
 export function agentReloginMode(account) {
   return typeof account?.provider_login === "string" ? account.provider_login : "";
 }
+
+export function integrationJob(name, job) {
+  if (!job?.id || job.running) return "";
+  const kind = job.kind;
+  const relevant = ["start", "stop", "environment-tools", "environment-update", name + "-install", name + "-uninstall"].includes(kind)
+    || (name === "agent" && /^agent-(install|update|remove):.+/.test(kind));
+  return relevant ? job.id : "";
+}

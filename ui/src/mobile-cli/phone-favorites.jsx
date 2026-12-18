@@ -1,5 +1,6 @@
-import React, {useEffect, useRef, useState} from "react";
+import React, {useEffect, useMemo, useRef, useState} from "react";
 import {ArrowLeft, Bookmark, BookmarkMinus, BookmarkPlus, Check, ChevronDown, ChevronRight, Folder, RefreshCw} from "lucide-react";
+import {groupBookmarks} from "./catalog.mjs";
 import {InlineSelect} from "./inline-select";
 import {browserRequest} from "./transport.mjs";
 
@@ -20,7 +21,8 @@ export function PhoneFavorites({frame, navigate, onClose}) {
   const [expanded, setExpanded] = useState(() => new Set());
   const request = useRef(null);
   const page = webURL(frame.url);
-  const saved = data?.items.find(item => item.url === frame.url);
+  const grouped = useMemo(() => data && groupBookmarks(data), [data]);
+  const saved = useMemo(() => data?.items.find(item => item.url === frame.url), [data, frame.url]);
 
   const sync = async (body) => {
     if (request.current) return;
@@ -101,7 +103,7 @@ export function PhoneFavorites({frame, navigate, onClose}) {
       </div>}
       {data.folders.map(folder => {
         const shown = expanded.has(folder.id);
-        const items = data.items.filter(item => item.folder_id === folder.id);
+        const items = grouped.get(folder.id);
         return <div key={folder.id} className="bookmark-folder">
           <button type="button" className="bookmark-folder-trigger" aria-expanded={shown} onClick={() => setExpanded(previous => {
             const next = new Set(previous);
@@ -111,7 +113,7 @@ export function PhoneFavorites({frame, navigate, onClose}) {
           {shown && (items.length ? entries(items) : <p className="tree-empty">这个文件夹还没有收藏</p>)}
         </div>;
       })}
-      {entries(data.items.filter(item => !item.folder_id || !data.folders.some(folder => folder.id === item.folder_id)))}
+      {entries(grouped.get(""))}
       {!data.folders.length && !data.items.length && <p className="nav-note">还没有收藏。</p>}
     </>}
   </section>;

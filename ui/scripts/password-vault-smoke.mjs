@@ -9,6 +9,7 @@ const { browser, page, state, errors } = await createWorkbench({ nativeRequest: 
   if (action === "clipboardWrite") { clipboard = text; return true; }
   return null;
 } });
+let blurDuringReveal = false;
 let entries = [], blocked = [], candidate = null, filled = null, sequence = 0;
 await page.route("**/api/vault**", async route => {
   const req = route.request(), input = req.method() === "POST" ? req.postDataJSON() : {};
@@ -39,7 +40,8 @@ await page.route("**/api/vault**", async route => {
     else entries.push({ ...entry, id: `saved-${++sequence}` });
   }
   if (input.action === "reveal") {
-    if (input.account_password !== state.accountPassword) return route.fulfill({ status: 400, body: "密码不正确" });
+    if (input.account_password !== state.accountPassword) return route.fulfill({ status: 400, contentType: "text/plain; charset=utf-8", body: "密码不正确" });
+    if (blurDuringReveal) await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     return route.fulfill({ json: { password: entries.find(e => e.id === input.id).password } });
   }
   if (input.action === "delete") entries = entries.filter(e => e.id !== input.id);
@@ -67,6 +69,13 @@ try {
   await page.getByRole("button", { name: "验证并查看" }).click();
   await page.getByRole("alert").filter({ hasText: "密码不正确" }).waitFor();
   assert.equal(await page.getByLabel("已保存的网站密码").count(), 0);
+  blurDuringReveal = true;
+  await page.getByLabel("Super Cage 账户密码", { exact: true }).fill(state.accountPassword);
+  await page.getByRole("button", { name: "验证并查看" }).click();
+  await page.locator(".vault-editor button[type=submit]:enabled").waitFor();
+  assert.equal(await page.getByLabel("已保存的网站密码").count(), 0);
+  assert.equal(await page.getByLabel("Super Cage 账户密码", { exact: true }).inputValue(), "");
+  blurDuringReveal = false;
   await page.getByLabel("Super Cage 账户密码", { exact: true }).fill(state.accountPassword);
   await page.getByRole("button", { name: "验证并查看" }).click();
   await page.getByLabel("已保存的网站密码").waitFor();
@@ -97,21 +106,21 @@ try {
   await page.getByRole("button", { name: "浏览器菜单", exact: true }).click();
   await page.getByRole("menuitem", { name: /密码 · 1 个账号/ }).waitFor();
   const trigger = page.getByRole("menuitem", { name: /密码 · 1 个账号/ });
-  const before = await page.locator(".browser-chrome").boundingBox();
+  const before = await page.locator(".vault-browser").boundingBox();
   await trigger.press("Enter");
   const picker = page.getByRole("region", { name: "当前网站的密码" });
   await picker.waitFor();
-  const after = await page.locator(".browser-chrome").boundingBox();
+  const after = await page.locator(".vault-browser").boundingBox();
   assert.ok(after.height > before.height + 60, "password picker did not occupy layout space");
   await picker.getByRole("button", { name: /work@example.test/ }).focus();
   await page.keyboard.press("Enter");
   await page.getByRole("status").filter({ hasText: "已填写" }).waitFor();
   assert.equal(filled, entries[0].id);
-  const filledHeight = (await page.locator(".browser-chrome").boundingBox()).height;
+  const filledHeight = (await page.locator(".vault-browser").boundingBox()).height;
   const pickerHeight = (await picker.boundingBox()).height;
   await trigger.press("Escape");
   await picker.waitFor({ state: "hidden" });
-  assert.equal(Math.round((await page.locator(".browser-chrome").boundingBox()).height), Math.round(filledHeight - pickerHeight),
+  assert.equal(Math.round((await page.locator(".vault-browser").boundingBox()).height), Math.round(filledHeight - pickerHeight),
     "closing the password picker releases its space while preserving the fill confirmation");
   candidate = { id: "pending", tab: "web-vault", origin: "https://mail.example.test", username: "work@example.test", password: "new-fixture-secret" };
   await page.getByText("更新此账号的密码？", { exact: true }).waitFor();

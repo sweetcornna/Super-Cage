@@ -117,8 +117,9 @@ export function WorkspaceTabs({
   const available = Math.max(0, width - gap * Math.max(0, tabs.length - 1));
   const minTab = horizontal && matchMedia("(pointer: coarse) and (hover: none)").matches ? 156 : 0;
   const regularWidth = Math.max(minTab, Math.min(220, available / Math.max(1, tabs.length)));
+  const activeIndex = tabs.findIndex(tab => tab.id === active);
   const activeWidth =
-    tabs.length > 1 && tabs.some((tab) => tab.id === active)
+    tabs.length > 1 && activeIndex >= 0
       ? Math.min(220, Math.max(regularWidth, Math.min(160, available * 0.4)))
       : regularWidth;
   const otherWidth = Math.max(
@@ -139,9 +140,10 @@ export function WorkspaceTabs({
   const search = allOpen && query.toLowerCase();
   const matchingTabs = search ? tabs.filter(tab =>
     `${tabName(tab, saved)} ${tab.url || ""}`.toLowerCase().includes(search)) : tabs;
-  const firstFocusable = tabs.findIndex(tab => tab.historySession
+  const focusable = tab => tab.historySession
     ? !busy && openingSession !== tab.cli_session_id && !tab.sessionRunningElsewhere
-    : ready || tab.kind === "terminal");
+    : ready || tab.kind === "terminal";
+  const focusIndex = activeIndex >= 0 && focusable(tabs[activeIndex]) ? activeIndex : tabs.findIndex(focusable);
   const finishDrag = (commit, event) => {
     clearTimeout(press.current);
     settle.current = Math.min(settle.current, performance.now() + 400);
@@ -444,13 +446,8 @@ export function WorkspaceTabs({
                 aria-description={runningElsewhere ? runningNotice : ownerChip ? ownerChip.tooltip : undefined}
                 aria-label={tab.claudeLabel ? `${title} · ${tab.claudeLabel}` : title}
                 aria-selected={tab.historySession ? undefined : tab.id === active}
-                tabIndex={
-                  tab.id === active ||
-                  (!tabs.some((t) => t.id === active) && index === firstFocusable)
-                    ? 0
-                    : -1
-                }
-                disabled={tab.historySession ? busy || opening || runningElsewhere : !ready && tab.kind !== "terminal"}
+                tabIndex={index === focusIndex ? 0 : -1}
+                disabled={!focusable(tab)}
                 title={runningElsewhere ? `${title}\n${runningNotice}` : ownerChip ? `${title}\n${ownerChip.tooltip}` : tab.url ? `${title}\n${tab.url}` : [title, tab.claudeAccountNumber && `账号 ${tab.claudeAccountNumber}`, tab.claudeLabel].filter(Boolean).join(" · ")}
                 onClick={() => onSelect(tab.id)}
                 onContextMenu={(event) => showMenu(tab, event)}

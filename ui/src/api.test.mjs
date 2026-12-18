@@ -7,6 +7,11 @@ test("address input retains loopback inside guest and rejects active schemes", (
     normalizeURL("127.0.0.1:18881/test"),
     "http://127.0.0.1:18881/test",
   );
+  assert.equal(normalizeURL("example.com:8443/a"), "https://example.com:8443/a");
+  assert.equal(normalizeURL("localhost.example.com"), "https://localhost.example.com/");
+  assert.equal(normalizeURL("LOCALHOST:8000"), "http://localhost:8000/");
+  assert.equal(normalizeURL("[::1]:9000"), "http://[::1]:9000/");
+  assert.throws(() => normalizeURL("javascript:123"));
   assert.equal(normalizeURL("example.com"), "https://example.com/");
   assert.equal(
     normalizeURL("hello cage"),
@@ -51,6 +56,15 @@ test("aborted session opens preserve their cancellation reason and do not replay
   await assert.rejects(pending, error => error === reason);
   assert.equal(calls,1);
 });
+test("cancelling while the body is being read drops late results and preserves the reason", async t => {
+  const controller = new AbortController();
+  const reason = new Error("切换标签页");
+  nativeRuntime(t, async () => ({
+    ok: true, status: 200, async json() { controller.abort(reason); return { old: true }; },
+  }));
+  await assert.rejects(api("/browser/data", {}, undefined, {}, { signal: controller.signal }), error => error === reason);
+});
+
 test("Linux native calls survive WebKit's transient messageHandlers objects", async (t) => {
   const calls = [];
   nativeRuntime(t, () => { throw Error("unexpected request"); }, () => {});

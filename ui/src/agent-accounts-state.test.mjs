@@ -6,11 +6,21 @@ import { fileURLToPath } from "node:url";
 import {
   agentAccountsPath,
   agentInstallSource,
+  integrationJob,
   agentPackagePath,
   agentPackageProblem,
   agentReloginMode,
   createAgentAccountsSequencer,
 } from "./agent-accounts-state.mjs";
+
+test("finished per-client jobs invalidate the catalog without refreshing unrelated integrations", () => {
+  const job = { id: "1", kind: "agent-update:codex" };
+  assert.equal(integrationJob("agent", job), "1");
+  assert.equal(integrationJob("agent", { ...job, running: true }), "");
+  assert.equal(integrationJob("orca", job), "");
+  assert.equal(integrationJob("orca", { ...job, kind: "start" }), "1");
+});
+
 
 const srcDir = path.dirname(fileURLToPath(import.meta.url));
 

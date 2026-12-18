@@ -18,7 +18,7 @@ const parts = () => [
   { cli_id: "c1ea4ed0-0000-4000-8000-000000000001", cleared_at: new Date(Date.now() - 26 * 3600000).toISOString(), prompt: "先看看项目结构", turns: 1 },
 ];
 const view = (cli) => ({ ...parts().find((part) => part.cli_id === cli), read_only: true, items: [
-  { id: "t1", prompt: cli.endsWith("2") ? "把发布脚本改成先跑测试" : "先看看项目结构", status: "completed", text: "已调整：发布前先运行 npm test，失败时停止。" },
+  { id: "t1", prompt: cli.endsWith("2") ? "把发布脚本改成先跑测试" : "先看看项目结构", status: "completed", text: cli.endsWith("2") ? "先运行 `npm test`。[说明](https://example.org/docs)" : "已调整：发布前先运行 npm test，失败时停止。" },
   ...(cli.endsWith("2") ? [{ id: "t2", prompt: "顺便把日志写到文件", status: "completed", text: "日志现在写到 release.log。" }] : []),
 ] });
 
@@ -159,6 +159,8 @@ try {
     await sheet.getByRole("button", { name: /把发布脚本改成先跑测试/ }).click();
     const part = sheet.getByRole("region", { name: "清除前的对话：把发布脚本改成先跑测试" });
     await part.getByText("日志现在写到 release.log。").waitFor();
+    assert.equal(await part.locator("code").innerText(), "npm test");
+    assert.equal(await part.getByRole("link", { name: "说明" }).getAttribute("href"), "https://example.org/docs");
     await shot(phone, "phone-" + tag + "-3-earlier-part");
     await part.getByRole("button", { name: "恢复为单独会话" }).click();
     await sheet.getByRole("status").filter({ hasText: "已恢复为单独会话" }).waitFor();

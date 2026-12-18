@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { keepSame } from "./poll-state.mjs";
 import { InlineSelect } from "./inline-select";
 import { answerBody, chipState, confirmText, handoffLine, handoffQuestion, needsConfirm, refusalNeedsConfirm, SESSION_RULES, sessionRule,
   switchBody, switchTargets, targetNote, targetSelectable, undoBody, waitingLine } from "./session-account-state.mjs";
@@ -16,22 +17,24 @@ export function SessionAccount({ id, request, onChanged, compact = false }) {
   const terminalID=useRef(null);
   const path="/sessions/"+id+"/account";
   useEffect(() => {
-    if (!windowVisible) return;
-    let live=true,timer;
+    if (!windowVisible || busy) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer;
     const load=async()=>{
       try {
-        const result=await current.current.request(path,{body:{action:"inspect"}});
-        if(live) {
-          setView(result);
+        const result=await current.current.request(path,{body:{action:"inspect"},signal});
+        if(!signal.aborted) {
+          setView(previous => keepSame(previous, result));
           const next=result.session?.desktop_terminal_id;
           if(terminalID.current && next && next!==terminalID.current)current.current.onChanged?.(result.session);
           terminalID.current=next;
         }
-      } catch(e) { if(live && open) setError(e.message); }
-      if(live) timer=setTimeout(load,open?2000:10000);
+      } catch(e) { if(!signal.aborted && open) setError(e.message); }
+      if(!signal.aborted) timer=setTimeout(load,open?2000:10000);
     };
-    void load(); return()=>{live=false;clearTimeout(timer);};
-  },[id,path,open,windowVisible]);
+    void load(); return()=>{controller.abort();clearTimeout(timer);};
+  },[id,path,open,windowVisible,busy]);
   // One durable request per decision: a retry after a lost reply repeats it.
   const send=async(key,make,after)=>{
     if(busy)return; setBusy(true);setError("");

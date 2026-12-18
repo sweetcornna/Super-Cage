@@ -11,13 +11,13 @@ import { runningText } from "./tasks.mjs";
 
 export const projectFolder = (project) => project?.folders?.[0] || project?.path || "";
 
-export function Home({ catalog, project, onProject, provider, onProvider, creating, onStart, onSession, onTool, environment, onEnvironment, serverVM }) {
+export function Home({ catalog, project, onProject, provider, onProvider, creating, startError, onStart, onSession, onTool, environment, onEnvironment, serverVM }) {
   const [draft, setDraft] = useState("");
   const attachments = useAttachments(projectFolder(project));
   const projects = catalog?.projects || [];
   const recent = useMemo(() => [...(catalog?.sessions || [])]
     .sort(newestFirst).slice(0, 5), [catalog?.sessions]);
-  const names = useMemo(() => new Map(projects.flatMap((p) => (p.folders || [p.path]).map((f) => [f, p.name]))), [projects]);
+  const names = useMemo(() => new Map(projects.flatMap((p) => (p.folders?.length ? p.folders : [p.path]).map((f) => [f, p.name]))), [projects]);
   const codex = !!catalog?.codex;
   const env = environmentSummary(environment);
   const ready = !!catalog?.ready;
@@ -40,6 +40,7 @@ export function Home({ catalog, project, onProject, provider, onProvider, creati
       <span><strong>环境还没有运行</strong><small>点一下启动，就能对话和用终端。</small></span>
       <ChevronRight size={18} />
     </button>}
+    {startError && <div className="notice" role="alert">{startError}</div>}
     <Composer value={draft} onChange={setDraft} onSubmit={submit} canSend={canSend} busy={creating}
       placeholder={provider === "codex" && codex ? "让 Codex 做点什么…" : "让 Claude Code 做点什么…"}
       disabled={!project || creating} attachments={attachments}
@@ -47,7 +48,7 @@ export function Home({ catalog, project, onProject, provider, onProvider, creati
         {projects.length > 0 && <InlineSelect label="选择项目" icon={<FolderOpen size={15} />} value={project?.path || ""} disabled={creating}
           onChange={onProject} options={projects.map((p) => ({ value: p.path, label: p.name, optionLabel: p.name + " · " + p.path }))} />}
         {codex && <div className="segmented" role="radiogroup" aria-label="选择助手">
-          {[["claude", "Claude"], ["codex", "Codex"]].map(([id, label]) => <button key={id} type="button" role="radio" aria-checked={provider === id}
+          {[["claude", "Claude"], ["codex", "Codex"]].map(([id, label]) => <button key={id} type="button" role="radio" disabled={creating} aria-checked={provider === id}
             onClick={() => onProvider(id)}>{label}</button>)}
         </div>}
       </>} />

@@ -2,6 +2,7 @@
 // (the workbench serves it there to phones, see ui/src/entry-layout.mjs). Everything here is inert in
 // the native apps, which load the same bundle with "CageMobile/1" in the user agent.
 import { useEffect, useRef, useState } from "react";
+import { deviceCommand } from "./device-navigation.mjs";
 import { storedConnection } from "./device-link.mjs";
 
 export const nativeShell = String(globalThis.navigator?.userAgent || "").includes("CageMobile/1");
@@ -143,6 +144,12 @@ export function openExternal(url) {
   if (portalFrame && toPortal({ type: "cage:open-link", url })) return;
   window.open(url, "_blank", "noopener");
 }
+
+// File previews and cleared conversations have no live session media endpoint.
+export const previewContext = {
+  sessionID: "",
+  openWeb(url) { if (!deviceCommand("open-url", { url })) openExternal(url); },
+};
 
 // Sign-in expired (HTTP 401): the portal checks its own session and re-enters the workspace, which
 // then returns to the remembered screen.

@@ -7,6 +7,29 @@ export function newestFirst(a, b) {
 
 export const sessionKey = tab => tab.cli_session_id ? `session:${tab.cli_session_id}` : tab.id;
 
+// Route each row once, retaining its position across a project's folders.
+// A shared folder can belong to several projects.
+export function projectRows(projects, sessions, tabs = []) {
+  const rows = new Map(), byFolder = new Map();
+  for (const project of projects) {
+    const path = project.workspace ?? project.path;
+    const folders = project.folders?.length ? project.folders : [path];
+    const row = { project, folders, sessions: [], terminals: [] };
+    rows.set(path, row);
+    for (const folder of new Set(folders)) {
+      if (!byFolder.has(folder)) byFolder.set(folder, []);
+      byFolder.get(folder).push(row);
+    }
+  }
+  for (const session of sessions)
+    for (const row of byFolder.get(session.workspace) || []) row.sessions.push(session);
+  for (const tab of tabs) {
+    if (tab.kind !== "terminal") continue;
+    for (const row of byFolder.get(tab.workspace) || []) row.terminals.push(tab);
+  }
+  return rows;
+}
+
 export function rankOf(order) {
   const ranks = new Map();
   for (let i = order.length - 1; i >= 0; i--) ranks.set(order[i], i);

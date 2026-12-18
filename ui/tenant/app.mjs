@@ -577,7 +577,7 @@ export function createPortal({
   let checkSeq = 0;
   let lastCheckAt = -Infinity;
   let membershipEpoch = 0;
-  const localAdds = new Map(); // 本页新建的 VM ID → 新建时的 membershipEpoch
+  const localChanges = new Map(); // VM 最近一次新建、打开或移除时的版本
   let targetAbort = null;
   let listAbort = null;
   let authAbort = null;
@@ -651,9 +651,14 @@ export function createPortal({
     listAbort = null;
     authAbort?.abort();
     authAbort = null;
+    cancelSessionCheck();
+    pendingRestore = false;
+  }
+
+  function cancelSessionCheck() {
+    checkSeq++;
     checkAbort?.abort();
     checkAbort = null;
-    pendingRestore = false;
   }
 
   function expire(notice = "登录已失效，请重新登录。") {
@@ -746,7 +751,7 @@ export function createPortal({
 
   function signedIn(user, { banner = null, canUpdate = false } = {}) {
     cancelSession();
-    localAdds.clear();
+    localChanges.clear();
     set({ ...signedOut(), phase: "signed-in", user, canUpdate: Boolean(canUpdate), listStatus: "loading", banner });
     pendingRestore = true;
     void refreshList();
@@ -783,6 +788,7 @@ export function createPortal({
     if (register && confirm !== password) {
       return setAuth({ error: { field: "confirm", message: "两次输入的密码不一致。" } });
     }
+    cancelSessionCheck();
     const gen = sessionGen;
     authAbort?.abort();
     const controller = new AbortController();
@@ -812,6 +818,7 @@ export function createPortal({
     if (state.phase !== "signed-in" || state.logout.busy) return;
     const resumeId = state.selectedId;
     // 先卸载 iframe、停止轮询，再请求服务端撤销会话。
+    cancelSessionCheck();
     cancelTarget();
     listAbort?.abort();
     listAbort = null;
@@ -850,11 +857,19 @@ export function createPortal({
   function applyList(data, seq, epoch) {
     if (seq < appliedListSeq) return false;
     appliedListSeq = seq;
-    const fresh = normalizeVmList(data?.vms);
-    const ids = new Set(fresh.map((vm) => vm.id));
-    // 列表请求发出后本页才新建的 VM 不会出现在这份较旧的列表里，保留它们，避免旧列表覆盖新建结果。
-    const kept = state.vms.filter((vm) => !ids.has(vm.id) && (localAdds.get(vm.id) ?? -1) > epoch);
-    set({ vms: [...fresh, ...kept], limit: normalizeLimit(data?.limit) ?? state.limit });
+    // 当前请求发出后才确认的状态优先，包括已被移除的虚拟机。
+    const changed = vm => localChanges.get(vm.id) > epoch;
+    const current = new Map(state.vms.filter(changed).map(vm => [vm.id, vm]));
+    const vms = [];
+    for (const vm of normalizeVmList(data?.vms)) {
+      if (!changed(vm)) vms.push(vm);
+      else if (current.has(vm.id)) {
+        vms.push(current.get(vm.id));
+        current.delete(vm.id);
+      }
+    }
+    vms.push(...current.values());
+    set({ vms, limit: normalizeLimit(data?.limit) ?? state.limit });
     if (state.selectedId && !findVm(state.selectedId)) vmGone(state.selectedId);
     return true;
   }
@@ -866,14 +881,13 @@ export function createPortal({
       set({ target: null, selectedId: null });
     }
     if (known) set({ vms: state.vms.filter((vm) => vm.id !== id) });
-    localAdds.delete(id);
+    localChanges.set(id, ++membershipEpoch);
     if (state.user) selection.forget(state.user.id, id);
     set({ banner: { kind: "error", message, action: null } });
   }
 
   async function refreshList() {
     if (state.phase !== "signed-in" || state.logout.busy) return;
-    const gen = sessionGen;
     const seq = ++listSeq;
     const epoch = membershipEpoch;
     listAbort?.abort();
@@ -882,8 +896,8 @@ export function createPortal({
     if (state.listStatus !== "ready") set({ listStatus: "loading", listError: null });
     try {
       const { data } = await api.listVms(expected({ signal: controller.signal }));
-      if (gen !== sessionGen) return;
-      if (listAbort === controller) listAbort = null;
+      if (listAbort !== controller) return;
+      listAbort = null;
       applyList(data, seq, epoch);
       set({ listStatus: "ready", listError: null });
       if (pendingRestore) {
@@ -891,8 +905,8 @@ export function createPortal({
         restoreSelection();
       }
     } catch (error) {
-      if (gen !== sessionGen || error?.aborted) return;
-      if (listAbort === controller) listAbort = null;
+      if (listAbort !== controller || error?.aborted || seq < appliedListSeq) return;
+      listAbort = null;
       if (handleSessionError(error)) return;
       set({ listStatus: "error", listError: errorView(error) });
     }
@@ -907,6 +921,7 @@ export function createPortal({
   }
 
   function upsertVm(vm) {
+    localChanges.set(vm.id, ++membershipEpoch);
     const index = state.vms.findIndex((item) => item.id === vm.id);
     const vms =
       index < 0 ? [...state.vms, vm] : state.vms.map((item, i) => (i === index ? vm : item));
@@ -1150,7 +1165,6 @@ export function createPortal({
       if (gen !== sessionGen) return;
       const vm = normalizeVm(data?.vm);
       if (!vm) throw new ApiError({ status: 201, code: "bad_response" });
-      localAdds.set(vm.id, ++membershipEpoch);
       upsertVm(vm);
       if (state.create.seq === seq) set({ create: CLOSED_CREATE });
       select(vm.id);
@@ -1184,7 +1198,8 @@ export function createPortal({
     const target = state.update.targetVersion || job?.target_version || "";
     const restarting = job?.phase === "restarting";
     const wasReconnecting = state.update.reconnecting;
-    const cameBackUpdated =
+    const failed = job?.phase === "error";
+    const cameBackUpdated = !failed &&
       wasReconnecting &&
       !job?.running &&
       (!target || data.current_version === target || job?.phase === "idle" || job?.phase === "done");
@@ -1204,7 +1219,7 @@ export function createPortal({
       return;
     }
     updateReconnectFailures = 0;
-    const reconnecting = wasReconnecting || restarting;
+    const reconnecting = !failed && (wasReconnecting || restarting);
     setUpdate({
       loading: false,
       checking: false,
@@ -1227,12 +1242,12 @@ export function createPortal({
     if (!silent) setUpdate({ loading: true, error: null });
     try {
       const { data } = await api.updateStatus(expected({ signal: controller.signal }));
-      if (gen !== sessionGen) return;
-      if (updateAbort === controller) updateAbort = null;
+      if (updateAbort !== controller) return;
+      updateAbort = null;
       applyUpdatePayload(gen, data);
     } catch (error) {
-      if (gen !== sessionGen || error?.aborted) return;
-      if (updateAbort === controller) updateAbort = null;
+      if (updateAbort !== controller || error?.aborted) return;
+      updateAbort = null;
       if (handleSessionError(error)) return;
       if (!silent) setUpdate({ loading: false, error: errorView(error) });
     }
@@ -1244,12 +1259,12 @@ export function createPortal({
     updateAbort = controller;
     try {
       const { data } = await api.updateStatus(expected({ signal: controller.signal }));
-      if (gen !== sessionGen) return;
-      if (updateAbort === controller) updateAbort = null;
+      if (updateAbort !== controller) return;
+      updateAbort = null;
       applyUpdatePayload(gen, data);
     } catch (error) {
-      if (gen !== sessionGen || error?.aborted) return;
-      if (updateAbort === controller) updateAbort = null;
+      if (updateAbort !== controller || error?.aborted) return;
+      updateAbort = null;
       // 重启后网关会话保存在内存中，新进程启动时可能返回 401：此时直接刷新门户页进入新版本。
       if (state.update.reconnecting && error?.code === "unauthenticated") {
         clearUpdateTimer();
@@ -1276,7 +1291,7 @@ export function createPortal({
     if (state.phase !== "signed-in" || !state.canUpdate || state.logout.busy) return;
     const seq = state.update.open ? state.update.seq : ++updateSeq;
     setUpdate({ open: true, seq, error: null });
-    void loadUpdateStatus();
+    if (!state.update.checking && !state.update.applying && !state.update.reconnecting && !state.update.data?.job?.running) void loadUpdateStatus();
   }
 
   function closeUpdate() {
@@ -1291,37 +1306,37 @@ export function createPortal({
     updateAbort?.abort();
     const controller = new AbortController();
     updateAbort = controller;
-    setUpdate({ checking: true, error: null });
+    setUpdate({ loading: false, checking: true, error: null });
     try {
       const { data } = await api.checkUpdate(expected({ signal: controller.signal }));
-      if (gen !== sessionGen) return;
-      if (updateAbort === controller) updateAbort = null;
+      if (updateAbort !== controller) return;
+      updateAbort = null;
       applyUpdatePayload(gen, data);
     } catch (error) {
-      if (gen !== sessionGen || error?.aborted) return;
-      if (updateAbort === controller) updateAbort = null;
+      if (updateAbort !== controller || error?.aborted) return;
+      updateAbort = null;
       if (handleSessionError(error)) return;
       setUpdate({ checking: false, error: errorView(error) });
     }
   }
 
   async function applyUpdate(version = "") {
-    if (state.phase !== "signed-in" || !state.canUpdate || state.update.applying || state.update.reconnecting || state.update.data?.job?.running) return;
+    if (state.phase !== "signed-in" || !state.canUpdate || state.update.checking || state.update.applying || state.update.reconnecting || state.update.data?.job?.running) return;
     const gen = sessionGen;
     const target = String(version || state.update.data?.latest_version || "").trim();
     updateAbort?.abort();
     const controller = new AbortController();
     updateAbort = controller;
-    setUpdate({ applying: true, reconnecting: false, reloading: false, targetVersion: target, error: null });
+    setUpdate({ loading: false, applying: true, reconnecting: false, reloading: false, targetVersion: target, error: null });
     try {
       const body = target ? { version: target } : {};
       const { data } = await api.applyUpdate(body, expected({ signal: controller.signal }));
-      if (gen !== sessionGen) return;
-      if (updateAbort === controller) updateAbort = null;
+      if (updateAbort !== controller) return;
+      updateAbort = null;
       applyUpdatePayload(gen, data);
     } catch (error) {
-      if (gen !== sessionGen || error?.aborted) return;
-      if (updateAbort === controller) updateAbort = null;
+      if (updateAbort !== controller || error?.aborted) return;
+      updateAbort = null;
       if (handleSessionError(error)) return;
       setUpdate({ applying: false, error: errorView(error) });
     }
@@ -1404,11 +1419,13 @@ export function displayName(vm) {
   return vm?.name || "未命名虚拟机";
 }
 
+let createdFormat;
 function formatCreated(value) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) return "";
   try {
-    return new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(date);
+    createdFormat ??= new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+    return createdFormat.format(date);
   } catch {
     return date.toISOString();
   }
