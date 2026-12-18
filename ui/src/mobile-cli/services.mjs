@@ -9,6 +9,7 @@ export const environment = {
   run: (action) => post("/environment/" + action, {}),
   proxy: (options) => mobileRequest("/environment/proxy", options),
   select: (nodeID) => post("/environment/proxy/select", { node_id: nodeID }),
+  auto: (sourceID) => post("/environment/proxy/select", { source_id: sourceID }),
   delay: (nodeID, options) => post("/environment/proxy/delay", { node_id: nodeID }, options),
 };
 

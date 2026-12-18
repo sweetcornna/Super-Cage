@@ -138,6 +138,53 @@ func TestCoreLatencyExcludesProxyHandshake(t *testing.T) {
 		t.Fatalf("delay=%dms elapsed=%s HEADs=%d connections=%d; expected two requests on one connection with handshake excluded", result.Delay, elapsed, requests.Load(), connections.Load())
 	}
 	t.Logf("reported=%dms elapsed=%s HEADs=%d CONNECTs=%d", result.Delay, elapsed, requests.Load(), connections.Load())
+	// Exercise the same group API as the desktop, entirely on loopback.
+	s.Mode, s.AutoSource, s.Selected = ModeAuto, "all", ""
+	if err := s.Import("other", "", []byte("proxies: [{name: other, type: http, server: 127.0.0.1, port: "+port+"}]"), "other", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	reload := func() {
+		t.Helper()
+		config, err := s.Runtime(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config, err = BindInterface(config, loopback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := strings.ReplaceAll(string(config), DelayURL, target.URL)
+		if err := API(ctx, profile, "PUT", "/configs", map[string]string{"payload": payload}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reload()
+	if err := checkRunning(ctx, profile, s); err != nil {
+		t.Fatal(err)
+	}
+	delays, err := RetestAutoGroup(ctx, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ok := ActiveNode(ctx, profile, s)
+	if _, tested := delays[id]; !ok || !tested || len(delays) != 2 {
+		t.Fatalf("group test: active=%s, delays=%v", id, delays)
+	}
+	t.Logf("url-test: active=%s, delays=%v", id, delays)
+	// Check that Mihomo actually resolves the relay and keeps the exit fixed.
+	exit := s.Sources[0].Nodes[0].ID
+	for _, strategy := range []string{RelayStrategyURLTest, RelayStrategyFallback} {
+		if err := s.SetRouteHops([]RouteHop{{Relay: &RelayGroup{SourceID: "other", Strategy: strategy}}, {NodeID: exit}}); err != nil {
+			t.Fatal(err)
+		}
+		reload()
+		live, err := RunningSelection(ctx, profile, s)
+		if err != nil || live.NodeID != exit || len(live.Hops) != 2 || live.Hops[0].ActiveNodeID != s.Sources[1].Nodes[0].ID {
+			t.Fatalf("%s: live=%+v, error=%v", strategy, live, err)
+		}
+		t.Logf("%s relay: active=%s, fixed exit=%s", strategy, live.Hops[0].ActiveNodeID, live.NodeID)
+	}
+	s.RouteHops = nil
 	var legacy map[string]any
 	if err := yaml.Unmarshal(data, &legacy); err != nil {
 		t.Fatal(err)

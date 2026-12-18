@@ -9,23 +9,28 @@ export function NetworkLatency({ enabled, revision, selected }) {
     [retry, setRetry] = useState(0);
   useEffect(() => {
     if (!enabled || !windowVisible) return;
+    const controller = new AbortController();
+    const request = (path, body) => api(path, body, undefined, {}, { signal: controller.signal });
     let cancelled = false,
       timer;
     const measure = async () => {
       try {
-        const proxy = await api("/proxy");
+        const proxy = await request("/proxy");
         if (cancelled) return;
-        if (!proxy.active || !proxy.running || !proxy.selected) {
+        const node = proxy.active_node || proxy.selected;
+        if (!proxy.active || !proxy.running || !node) {
           setSample({ label: "延迟 —", detail: "当前代理未连接" });
         } else {
-          const result = await api("/proxy/delay", { node_id: proxy.selected });
+          const result = await request("/proxy/delay", { node_id: node });
           if (cancelled) return;
-          const current = await api("/proxy");
+          const current = await request("/proxy");
           if (cancelled) return;
           if (
             !current.active ||
             !current.running ||
-            current.selected !== proxy.selected ||
+            (current.active_node || current.selected) !== node ||
+            current.mode !== proxy.mode ||
+            current.auto_source !== proxy.auto_source ||
             current.revision !== proxy.revision
           ) {
             setSample(null);
@@ -55,6 +60,7 @@ export function NetworkLatency({ enabled, revision, selected }) {
     measure();
     return () => {
       cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [enabled, windowVisible, revision, selected, retry]);

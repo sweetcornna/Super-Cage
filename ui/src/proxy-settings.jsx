@@ -1,5 +1,5 @@
 import { InlineSelect } from "./inline-select";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Download,
   Plus,
@@ -65,6 +65,8 @@ const emptyManual = {
   passphrase: "",
   hostKey: "",
 };
+const isRelay = (hop) => typeof hop === "object";
+
 export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializing = false }) {
   const [proxy, setProxy] = useState(null),
     [tab, setTab] = useState("nodes"),
@@ -82,6 +84,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
     [rates, setRates] = useState({ up: 0, down: 0 });
   const [manual, setManual] = useState(emptyManual);
   const [routeDraft, setRouteDraft] = useState(null);
+  const [autoDraft, setAutoDraft] = useState(null);
   const [hostRefresh, setHostRefresh] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [readingFile, setReadingFile] = useState(false);
@@ -89,11 +92,19 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
   const alive = useRef(true),
     loading = useRef(false),
     latest = useRef(null),
-    measuring = useRef(false),
+    measuring = useRef(null),
+    loadSequence = useRef(0),
+    revision = useRef(null),
     portDirty = useRef(false);
-  const reload = async () => {
-    const value = await api("/proxy");
-    if (alive.current) {
+  const reload = async (signal) => {
+    const sequence = ++loadSequence.current;
+    const value = await api("/proxy", undefined, undefined, {}, { signal });
+    if (alive.current && !signal?.aborted && sequence === loadSequence.current) {
+      if (revision.current !== value.revision) {
+        measuring.current?.abort();
+        setDelays({});
+        revision.current = value.revision;
+      }
       setProxy(value);
       if (!portDirty.current) setPort(String(value.port));
     }
@@ -103,16 +114,18 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
     alive.current = true;
     return () => {
       alive.current = false;
+      measuring.current?.abort();
     };
   }, []);
   useEffect(() => {
     if (!windowVisible) return;
     let cancelled = false;
+    const controller = new AbortController();
     const tick = async () => {
       if (loading.current) return;
       loading.current = true;
       try {
-        await reload();
+        await reload(controller.signal);
       } catch (e) {
         if (!cancelled && alive.current) setError(e.message);
       } finally {
@@ -123,19 +136,22 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
     const timer = setInterval(tick, 4000);
     return () => {
       cancelled = true;
+      controller.abort();
       clearInterval(timer);
     };
   }, [windowVisible]);
   useEffect(() => {
     if (!windowVisible || (tab !== "connections" && tab !== "diagnostics")) return;
     let cancelled = false;
+    const controller = new AbortController();
+    let timer;
     const tick = async () => {
       try {
         if (tab === "diagnostics") {
-          const result = await api("/proxy/logs");
+          const result = await api("/proxy/logs", undefined, undefined, {}, { signal: controller.signal });
           if (!cancelled) setLogs(result.lines);
         } else {
-          const result = await api("/proxy/connections"),
+          const result = await api("/proxy/connections", undefined, undefined, {}, { signal: controller.signal }),
             now = Date.now();
           if (cancelled) return;
           if (latest.current) {
@@ -158,13 +174,15 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
         }
       } catch (e) {
         if (!cancelled) setError(e.message);
+      } finally {
+        if (!cancelled) timer = setTimeout(tick, 3000);
       }
     };
     tick();
-    const timer = setInterval(tick, 3000);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      controller.abort();
+      clearTimeout(timer);
       latest.current = null;
     };
   }, [tab, windowVisible]);
@@ -178,18 +196,26 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
       let current;
       do {
         await new Promise((resolve) => setTimeout(resolve, 500));
+        if (!alive.current) return;
         current = (await api("/status")).job;
         if (current.id !== job.id)
           throw new Error("操作已被其他任务替代，请查看当前状态");
       } while (current.running);
-      portDirty.current = false;
+      if (!current.error && input.port) portDirty.current = false;
       const updated = await reload();
       await onApplied();
       if (current.error) throw new Error(current.error);
       if (alive.current) {
         setForm(null);
         setManual(emptyManual);
-        if (action === "route" || action === "select") setRouteDraft(null);
+        if (["route", "select", "auto"].includes(action) || !updated.sources.length) {
+          setRouteDraft(null);
+          setAutoDraft(null);
+        }
+        if (action === "delete") {
+          if (input.id === source) setSource("");
+          if (input.id === autoDraft) setAutoDraft(null);
+        }
         const importedSource =
           action === "import"
             ? updated.sources.at(-1)
@@ -209,9 +235,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
       if (alive.current) setPending("");
     }
   };
-  const applyRoute = async (nodeIDs) => {
+  const applyRoute = async () => {
     if (
-      !proxy.active &&
+      (!proxy.active || Number(port) !== proxy.port) &&
       status.vm_running &&
       !(await onConfirm({
         title: "启用内置代理并重启环境？",
@@ -220,11 +246,16 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
       }))
     )
       return;
-    mutate("route", { node_ids: nodeIDs, port: Number(port) });
+    if (auto) return mutate("auto", { source_id: auto, port: Number(port) });
+    const payload = route.some(isRelay)
+      ? { hops: route.map((hop) => isRelay(hop) ? { relay: hop } : { node_id: hop }) }
+      : { node_ids: route };
+    mutate("route", { ...payload, port: Number(port) });
   };
   const measure = async (ids) => {
     if (measuring.current) return;
-    measuring.current = true;
+    const controller = new AbortController();
+    measuring.current = controller;
     setPending("delay");
     setError("");
     try {
@@ -232,21 +263,38 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
       let index = 0;
       await Promise.all(
         Array.from({ length: Math.min(4, ids.length) }, async () => {
-          while (index < ids.length && alive.current) {
+          while (index < ids.length && !controller.signal.aborted) {
             const id = ids[index++];
             try {
-              const result = await api("/proxy/delay", { node_id: id });
-              if (alive.current)
+              const result = await api("/proxy/delay", { node_id: id }, undefined, {}, { signal: controller.signal });
+              if (!controller.signal.aborted)
                 setDelays((old) => ({ ...old, [id]: `${result.delay} ms` }));
             } catch {
-              if (alive.current)
+              if (!controller.signal.aborted)
                 setDelays((old) => ({ ...old, [id]: "不可用 / 未载入" }));
             }
           }
         }),
       );
     } finally {
-      measuring.current = false;
+      measuring.current = null;
+      if (alive.current) setPending("");
+    }
+  };
+  const retest = async () => {
+    const controller = new AbortController();
+    measuring.current = controller;
+    setPending("retest");
+    setError("");
+    try {
+      const result = await api("/proxy/retest", {}, undefined, {}, { signal: controller.signal });
+      if (controller.signal.aborted || result.revision !== proxy.revision) return;
+      setDelays(Object.fromEntries(Object.entries(result.delays).map(([id, ms]) => [id, ms > 0 ? ms + " ms" : "不可用"])));
+      await reload(controller.signal);
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e.message);
+    } finally {
+      measuring.current = null;
       if (alive.current) setPending("");
     }
   };
@@ -286,13 +334,26 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
     }
     mutate(form.id ? "edit" : "import", value);
   };
-  const savedRoute = proxy?.route?.length
-    ? proxy.route
-    : proxy?.selected
-      ? [proxy.selected]
-      : [""];
+  const savedAuto = proxy?.mode === "auto" ? proxy.auto_source || "all" : "";
+  const auto = autoDraft ?? savedAuto;
+  const savedRoute = proxy?.route_hops?.length
+    ? proxy.route_hops.map((hop) => hop.relay || hop.node_id)
+    : proxy?.route?.length ? proxy.route : [proxy?.selected || ""];
   const route = routeDraft ?? savedRoute;
-  const routeChanged = JSON.stringify(route) !== JSON.stringify(savedRoute);
+  const portChanged = Boolean(proxy && Number(port) !== proxy.port);
+  const routeChanged = portChanged || auto !== savedAuto ||
+    (!auto && JSON.stringify(route) !== JSON.stringify(savedRoute));
+  const dirty = routeChanged || initializing && Boolean(form);
+  const allNodes = useMemo(() => (proxy?.sources || []).flatMap((s) =>
+    s.nodes.map((n) => ({ ...n, source: s.name, sourceID: s.id })),
+  ), [proxy?.sources]);
+  const byID = useMemo(() => new Map(allNodes.map((node) => [node.id, node])), [allNodes]);
+  const bySource = useMemo(() => new Map(proxy?.sources.map((s) => [s.id, s])), [proxy?.sources]);
+  const query = search.toLowerCase();
+  const nodes = useMemo(() => allNodes.filter((n) =>
+    (!source || n.sourceID === source) &&
+    (!query || (n.name + " " + n.source + " " + n.type).toLowerCase().includes(query))
+  ), [allNodes, source, query]);
   const manualSSH = manual.type === "ssh";
   const manualValid = Boolean(
     manual.name.trim() && manual.server.trim() &&
@@ -301,28 +362,45 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
       (manual.sshAuth === "password" ? manual.password : manual.privateKey.includes("PRIVATE KEY"))),
   );
   useEffect(() => {
-    onDirty?.(routeChanged || initializing && Boolean(form));
+    onDirty?.(dirty);
     return () => onDirty?.(false);
-  }, [onDirty, routeChanged, initializing, Boolean(form)]);
+  }, [onDirty, dirty]);
   if (!proxy)
     return <div className="proxy-loading" role={error ? "alert" : "status"}>{error || "正在读取代理配置…"}</div>;
-  const allNodes = proxy.sources.flatMap((s) =>
-    s.nodes.map((n) => ({ ...n, source: s.name, sourceID: s.id })),
-  );
-  const selected = allNodes.find((n) => n.id === proxy.selected);
-  const routeValid =
-    route.every((id) => allNodes.some((n) => n.id === id)) &&
-    new Set(route).size === route.length;
-  const routeName = (id) => allNodes.find((n) => n.id === id)?.name || "待选择";
-  const updateHop = (index, id) =>
-    setRouteDraft(route.map((current, i) => (i === index ? id : current)));
-  const nodes = allNodes.filter(
-    (n) =>
-      (!source || n.sourceID === source) &&
-      `${n.name} ${n.source} ${n.type}`
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-  );
+  const selected = byID.get(proxy.selected);
+  const autoCount = auto === "all" ? allNodes.length : bySource.get(auto)?.nodes.length || 0;
+  const autoName = auto === "all" ? "全部来源" : bySource.get(auto)?.name || "来源已移除";
+  const fixed = new Set(route.filter((hop) => !isRelay(hop)));
+  const used = new Set(fixed);
+  const savedIDs = new Set([...savedRoute, ...(proxy.route_hops || []).map((h) => h.active_node_id)]);
+  const relays = route.filter(isRelay);
+  const poolsValid = relays.every((relay) => {
+    const ids = relay.source_id
+      ? bySource.get(relay.source_id)?.nodes.filter((n) => !fixed.has(n.id)).map((n) => n.id)
+      : relay.node_ids;
+    if (!ids?.length) return false;
+    for (const id of ids) {
+      if (used.has(id) || !byID.has(id)) return false;
+      used.add(id);
+    }
+    return true;
+  });
+  const routeValid = auto ? autoCount > 0 : poolsValid && fixed.size + relays.length === route.length &&
+    route.every((hop) => isRelay(hop) || byID.has(hop));
+  const portValid = Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535;
+  const routeName = (hop) => isRelay(hop)
+    ? (hop.strategy === "fallback" ? "断线顺延" : "最低延迟") + " · " +
+      (hop.source_id ? bySource.get(hop.source_id)?.name || "来源已移除" : "自选 " + hop.node_ids.length + " 个节点")
+    : byID.get(hop)?.name || "待选择";
+  const updateHop = (index, id) => setRouteDraft(route.map((hop, i) => i === index ? id : hop));
+  const chooseFixed = (chain) => {
+    setAutoDraft("");
+    const exit = route.at(-1) || proxy.active_node || "";
+    setRouteDraft(chain ? (route.length > 1 ? route : ["", exit]) : [exit]);
+  };
+  const activeAuto = savedAuto && proxy.running && proxy.active_node;
+  const currentID = auto ? (auto === savedAuto && proxy.active_node) : route.at(-1);
+  const network = networkState(status);
   return (
     <div className="proxy-manager">
       <div className="section-title">
@@ -340,7 +418,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
             <CircleHelp size={17} aria-hidden="true" />
           </button>
         </div>
-        <p>选择最终出口，按需添加中转，供 Super Cage 内所有程序共用。</p>
+        <p>选择固定出口、整份订阅或多跳链路，供环境内所有程序共用。</p>
       </div>
       {helpOpen && (
         <section
@@ -375,7 +453,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
             <li>
               <strong>选择节点并启用</strong>
               <p>
-                导入完成后切到「节点」，选择最终出口，再点击「应用代理」。住宅代理无法从国内连接时，选择「链式代理」，在它前面添加可连接的中转节点；节点可以来自不同订阅。首次启用时若环境正在运行，需要重启；后续切换只重建网络连接。
+                在「节点」中选「单节点」固定出口，或选「整份最低延迟」让核心每 5 分钟从指定来源或全部来源优选节点。需要固定住宅出口时，选「链式代理」，中转可用固定节点、整份订阅或自选节点组。点击「应用代理」生效。
               </p>
             </li>
             <li>
@@ -405,11 +483,15 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
         <Server size={22} />
         <div>
           <strong>
-            {selected ? `最终出口 · ${selected.name}` : "尚未配置代理节点"}
+            {savedAuto ? `整份最低延迟 · ${proxy.auto_source_name}` : selected ? `最终出口 · ${selected.name}` : "尚未配置代理节点"}
           </strong>
+          {activeAuto && <span className="proxy-current-route">当前出口：{proxy.active_node_name}</span>}
           {savedRoute.length > 1 && (
             <span className="proxy-current-route">
-              当前链路：{savedRoute.map(routeName).join(" → ")}
+              当前链路：{savedRoute.map((hop, i) => {
+                const active = proxy.route_hops?.[i].active_node_id;
+                return routeName(hop) + (active ? "（" + routeName(active) + "）" : "");
+              }).join(" → ")}
             </span>
           )}
           <span>
@@ -425,7 +507,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
           {proxy.state_label}
         </span>
       </div>
-      {networkState(status).explanation && <NetworkExplanation explanation={networkState(status).explanation} inline
+      {network.explanation && <NetworkExplanation explanation={network.explanation} inline
         canRecheck={Boolean(status.ready && status.safety?.gate && !status.job?.running)} />}
       {proxy.active && status.location && (
         <p className="field-help">
@@ -469,7 +551,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
               <div className="proxy-route-heading">
                 <div>
                   <h4 id="proxy-route-title">配置连接方式</h4>
-                  <p>直接使用一个出口，或经中转连接住宅代理。</p>
+                  <p>固定出口，或让核心定时优选。</p>
                 </div>
                 <div
                   className="proxy-route-mode"
@@ -478,24 +560,53 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                 >
                   <button
                     type="button"
-                    aria-pressed={route.length === 1}
+                    aria-pressed={!auto && route.length === 1}
                     disabled={busy}
-                    onClick={() => setRouteDraft([route.at(-1)])}
+                    onClick={() => chooseFixed(false)}
                   >
                     单节点
                   </button>
                   <button
                     type="button"
-                    aria-pressed={route.length > 1}
+                    aria-pressed={Boolean(auto)}
                     disabled={busy}
-                    onClick={() => {
-                      if (route.length === 1) setRouteDraft(["", route[0]]);
-                    }}
+                    onClick={() => setAutoDraft(auto || savedAuto || "all")}
+                  >
+                    整份最低延迟
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={!auto && route.length > 1}
+                    disabled={busy}
+                    onClick={() => chooseFixed(true)}
                   >
                     链式代理
                   </button>
                 </div>
               </div>
+              {auto ? (
+                <div className="proxy-auto proxy-hop-control">
+                  <label htmlFor="proxy-auto-source">优选范围</label>
+                  <InlineSelect id="proxy-auto-source" aria-label="优选范围" value={auto}
+                    onValueChange={setAutoDraft} disabled={busy}>
+                    <option value="all">全部来源（共 {allNodes.length} 个节点）</option>
+                    {auto !== "all" && !bySource.has(auto) && <option value={auto} disabled>来源已移除，请重新选择</option>}
+                    {proxy.sources.map((src) => (
+                      <option key={src.id} value={src.id}>{src.name}（{src.nodes.length} 个节点）</option>
+                    ))}
+                  </InlineSelect>
+                  {activeAuto && proxy.active && auto === savedAuto && (
+                    <div className="proxy-auto-current">
+                      <span>当前优选节点：<strong>{proxy.active_node_name}</strong></span>
+                      <button type="button" disabled={busy} onClick={retest}>
+                        <RefreshCw size={14} className={pending === "retest" ? "spin" : ""} />
+                        重新优选
+                      </button>
+                    </div>
+                  )}
+                  <small>每 5 分钟测速。自动切换可能改变出口 IP，跨地区或 IP 不固定时建议使用动态 IP，并确认允许范围。中国大陆出口始终禁止放行。</small>
+                </div>
+              ) : <>
               <ol className="proxy-route-hops">
                 {route.map((id, index) => {
                   const final = index === route.length - 1;
@@ -512,6 +623,20 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                       </span>
                       <div className="proxy-hop-control">
                         <label htmlFor={`proxy-hop-${index}`}>{label}</label>
+                        {!final && <div className="proxy-relay-mode">
+                          <InlineSelect aria-label={label + "策略"} value={isRelay(id) ? id.strategy : "fixed"}
+                            disabled={busy} onValueChange={(strategy) => {
+                              if (strategy === "fixed") updateHop(index, "");
+                              else if (isRelay(id)) updateHop(index, { ...id, strategy });
+                              else updateHop(index, { strategy, source_id: byID.get(id)?.sourceID || proxy.sources[0].id });
+                            }}>
+                            <option value="fixed">固定节点</option>
+                            <option value="url-test">最低延迟</option>
+                            <option value="fallback">断线顺延</option>
+                          </InlineSelect>
+                        </div>}
+                        {isRelay(id) ? <RelayPool relay={id} index={index} sources={proxy.sources}
+                          fixed={fixed} busy={busy} routeName={routeName} update={(next) => updateHop(index, next)} /> :
                         <InlineSelect
                           id={`proxy-hop-${index}`}
                           aria-label={label}
@@ -523,7 +648,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                             请选择{label}
                           </option>
                           {Boolean(id) &&
-                            !allNodes.some((n) => n.id === id) && (
+                            !byID.has(id) && (
                               <option value={id} disabled>
                                 节点已被移除，请重新选择
                               </option>
@@ -534,16 +659,14 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                                 <option
                                   key={n.id}
                                   value={n.id}
-                                  disabled={route.some(
-                                    (hop, i) => i !== index && hop === n.id,
-                                  )}
+                                  disabled={n.id !== id && fixed.has(n.id)}
                                 >
                                   {n.name}
                                 </option>
                               ))}
                             </optgroup>
                           ))}
-                        </InlineSelect>
+                        </InlineSelect>}
                         {final && <small>目标网站看到此节点的出口 IP</small>}
                       </div>
                       {!final && (
@@ -577,10 +700,15 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                   添加中转
                 </button>
               )}
+              {relays.length > 0 && !poolsValid && <p className="proxy-source-error">每组至少保留一个候选节点，各组不能重叠。整份来源会自动排除固定节点。</p>}
+              </>}
               <div className="proxy-route-preview" aria-label="待应用链路">
                 <Route size={16} aria-hidden="true" />
                 <span>Super Cage</span>
-                {route.map((id, index) => (
+                {auto ? <>
+                  <ArrowRight size={13} aria-hidden="true" />
+                  <strong>整份最低延迟（{autoName} · {autoCount} 个节点）</strong>
+                </> : route.map((id, index) => (
                   <React.Fragment key={index}>
                     <ArrowRight size={13} aria-hidden="true" />
                     <strong>{routeName(id)}</strong>
@@ -598,11 +726,16 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                       : "选择完成后应用代理"}
                 </span>
                 <div>
-                  {routeDraft !== null && (
+                  {(routeDraft !== null || autoDraft !== null || portChanged) && (
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => setRouteDraft(null)}
+                      onClick={() => {
+                        setRouteDraft(null);
+                        setAutoDraft(null);
+                        portDirty.current = false;
+                        setPort(String(proxy.port));
+                      }}
                     >
                       撤销修改
                     </button>
@@ -610,10 +743,10 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                   <button
                     type="button"
                     className={routeChanged || !proxy.active ? "primary" : ""}
-                    disabled={busy || !proxy.core_available || !routeValid}
-                    onClick={() => applyRoute(route)}
+                    disabled={busy || !proxy.core_available || !routeValid || !portValid}
+                    onClick={applyRoute}
                   >
-                    {pending === "route" ? (
+                    {pending === "route" || pending === "auto" ? (
                       <LoaderCircle size={14} className="spin" />
                     ) : !routeChanged && proxy.active ? (
                       <RefreshCw size={14} />
@@ -704,7 +837,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
             <div className="proxy-node-list">
               {nodes.map((n) => (
                 <div
-                  className={`proxy-node ${n.id === route.at(-1) ? "selected" : ""}`}
+                  className={`proxy-node ${n.id === currentID ? "selected" : ""}`}
                   key={n.id}
                 >
                   <button
@@ -712,19 +845,19 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                     disabled={
                       busy ||
                       !proxy.core_available ||
-                      route.slice(0, -1).includes(n.id)
+                      !auto && fixed.has(n.id) && n.id !== currentID
                     }
                     title={
-                      route.slice(0, -1).includes(n.id)
+                      !auto && fixed.has(n.id) && n.id !== currentID
                         ? "此节点已用作中转"
                         : "选为最终出口，点击应用代理后生效"
                     }
-                    onClick={() => updateHop(route.length - 1, n.id)}
-                    aria-pressed={n.id === route.at(-1)}
+                    onClick={() => { if (auto) { setAutoDraft(""); setRouteDraft([n.id]); } else updateHop(route.length - 1, n.id); }}
+                    aria-pressed={n.id === currentID}
                     aria-label={`选择节点 ${n.name}`}
                   >
                     <span className="proxy-radio">
-                      {n.id === route.at(-1) && <Check size={12} />}
+                      {n.id === currentID && <Check size={12} />}
                     </span>
                     <span>
                       <strong>{n.name}</strong>
@@ -733,7 +866,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                       </small>
                     </span>
                   </button>
-                  {savedRoute.includes(n.id) && (
+                  {activeAuto === n.id ? (
+                    <span className="proxy-node-role proxy-preferred">当前优选</span>
+                  ) : savedIDs.has(n.id) && (
                     <span className="proxy-node-role">
                       {n.id === proxy.selected ? "当前出口" : "当前中转"}
                     </span>
@@ -822,6 +957,10 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                 )}
               </div>
               <div className="proxy-source-actions">
+                <button className="proxy-auto-shortcut" type="button" disabled={busy || !s.nodes.length}
+                  onClick={() => { setAutoDraft(s.id); setTab("nodes"); }}>
+                  整份最低延迟
+                </button>
                 {s.remote && (
                   <button
                     disabled={busy}
@@ -859,7 +998,11 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
                     if (
                       await onConfirm({
                         title: `删除来源“${s.name}”？`,
-                        body: s.nodes.some((n) => n.id === proxy.selected)
+                        body: savedAuto === "all" && proxy.sources.length > 1
+                          ? "该来源正在参与整份优选。删除后将从剩余来源重新优选节点并检查出口。"
+                          : savedAuto === s.id || savedAuto === "all"
+                          ? "该来源正在用于整份优选。删除后将停止代理并保持离线，直到你重新应用代理。"
+                          : s.nodes.some((n) => n.id === proxy.selected)
                           ? "当前节点来自此来源。删除后 Super Cage 会保持离线，直到你选择其他节点。"
                           : "将移除此来源及其节点，本地项目文件不受影响。",
                         confirm: "删除来源",
@@ -1206,7 +1349,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
           </label>
           <div className="proxy-toolbar">
             <button
-              disabled={busy || !selected}
+              disabled={busy || !portValid || (!selected && !savedAuto)}
               onClick={async () => {
                 if (
                   Number(port) !== proxy.port &&
@@ -1241,7 +1384,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
       {pending && (
         <p className="proxy-progress" role="status">
           <LoaderCircle size={14} className="spin" />
-          {pending === "delay"
+          {pending === "retest" ? "正在重新优选…" : pending === "delay"
             ? "正在检测节点延迟…"
             : status.job?.message || "正在处理…"}
         </p>
@@ -1257,6 +1400,48 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, initializ
           {notice}
         </p>
       )}
+    </div>
+  );
+}
+
+function RelayPool({ relay, index, sources, fixed, busy, routeName, update }) {
+  const ids = relay.node_ids || [];
+  const chosen = new Set(ids);
+  const setIDs = (node_ids) => update({ strategy: relay.strategy, node_ids });
+  const move = (at, direction) => {
+    const next = [...ids];
+    next.splice(at, 1);
+    next.splice(at + direction, 0, ids[at]);
+    setIDs(next);
+  };
+  return (
+    <div className="proxy-relay-pool">
+      <InlineSelect id={`proxy-hop-${index}`} aria-label="中转范围" value={relay.source_id || ""}
+        disabled={busy} onValueChange={(source_id) =>
+          update(source_id ? { strategy: relay.strategy, source_id } : { strategy: relay.strategy, node_ids: [] })}>
+        <option value="">自选节点</option>
+        {sources.map((src) => <option key={src.id} value={src.id}>
+          {src.name}（{src.nodes.filter((node) => !fixed.has(node.id)).length} 个可用中转）
+        </option>)}
+      </InlineSelect>
+      {!relay.source_id && <>
+        <InlineSelect aria-label="添加候选节点" value="" disabled={busy} onValueChange={(id) => setIDs([...ids, id])}>
+          <option value="" disabled>添加候选节点</option>
+          {sources.map((src) => <optgroup key={src.id} label={src.name}>
+            {src.nodes.map((node) => <option key={node.id} value={node.id}
+              disabled={fixed.has(node.id) || chosen.has(node.id)}>{node.name}</option>)}
+          </optgroup>)}
+        </InlineSelect>
+        {ids.map((id, i) => <div key={id} className="proxy-relay-member">
+          <span>{i + 1}. {routeName(id)}</span>
+          {relay.strategy === "fallback" && <>
+            <button type="button" disabled={busy || !i} aria-label={"上移 " + routeName(id)} onClick={() => move(i, -1)}>↑</button>
+            <button type="button" disabled={busy || i === ids.length - 1} aria-label={"下移 " + routeName(id)} onClick={() => move(i, 1)}>↓</button>
+          </>}
+          <button type="button" disabled={busy} aria-label={"移除 " + routeName(id)} onClick={() => setIDs(ids.filter((v) => v !== id))}><X size={14} /></button>
+        </div>)}
+      </>}
+      <small>{relay.strategy === "fallback" ? "按顺序使用第一个可用节点。" : "自动选择低延迟中转，最终出口保持固定。"}</small>
     </div>
   );
 }

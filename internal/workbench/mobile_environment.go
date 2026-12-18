@@ -80,19 +80,7 @@ func (s *Server) mobileProxySummary(ctx context.Context) map[string]any {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	state, label, _, _ := s.proxyState(ctx, p, cfg)
-	node, _ := p.Find(p.Selected)
-	view["state"], view["state_label"], view["selected"], view["selected_name"] = state, label, p.Selected, node.Name
-	view["route"], view["network_open"] = proxyRoute(p), state == "ready"
-	return view
-}
-
-func proxyRoute(p managedproxy.Store) []string {
-	route, _ := p.Route()
-	if route == nil {
-		route = append([]string{}, p.Chain...)
-	}
-	return route
+	return s.proxyState(ctx, p, cfg).view(p)
 }
 
 func (s *Server) mobileEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -222,12 +210,13 @@ func (s *Server) mobileProxy(w http.ResponseWriter, r *http.Request) {
 			nodes = append(nodes, map[string]string{"id": n.ID, "name": n.Name, "type": n.Type})
 			total++
 		}
-		sources = append(sources, map[string]any{"id": src.ID, "name": src.Name, "error": mobileProxyError(src.Error), "nodes": nodes})
+		sources = append(sources, map[string]any{"id": src.ID, "name": src.Name, "error": mobileProxyError(src.Error), "nodes": nodes, "node_count": len(src.Nodes)})
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	state, label, _, _ := s.proxyState(ctx, p, cfg)
-	jsonReply(w, map[string]any{"state": state, "state_label": label, "selected": p.Selected, "route": proxyRoute(p), "sources": sources, "truncated": truncated})
+	view := s.proxyState(ctx, p, cfg).view(p)
+	view["sources"], view["truncated"] = sources, truncated
+	jsonReply(w, view)
 }
 
 func readMobileNode(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -245,8 +234,15 @@ func readMobileNode(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func (s *Server) mobileProxySelect(w http.ResponseWriter, r *http.Request) {
-	id, ok := readMobileNode(w, r)
-	if !ok || !s.mobileAllowed(w, r) {
+	var input struct {
+		NodeID   string `json:"node_id"`
+		SourceID string `json:"source_id"`
+	}
+	if !readJSON(w, r, &input, 4<<10) || !s.mobileAllowed(w, r) {
+		return
+	}
+	if (input.NodeID == "") == (input.SourceID == "") || len(input.NodeID) > 512 {
+		http.Error(w, "请选择一个节点或一份来源", http.StatusBadRequest)
 		return
 	}
 	p, err := managedproxy.Load(s.profile)
@@ -254,14 +250,24 @@ func (s *Server) mobileProxySelect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无法读取代理配置", http.StatusServiceUnavailable)
 		return
 	}
-	if _, found := p.Find(id); !found {
+	action := "select"
+	if input.SourceID != "" {
+		action = "auto"
+		p.Mode, p.AutoSource = managedproxy.ModeAuto, input.SourceID
+		if err := p.ValidateSelection(); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+	} else if _, found := p.Find(input.NodeID); !found {
 		http.Error(w, "所选节点已不存在，请刷新列表", http.StatusNotFound)
 		return
 	}
 	s.mu.Lock()
 	pauseVersion := s.safety.pauseVersion
 	s.mu.Unlock()
-	s.launchJob(w, "proxy", func() error { return s.changeProxy("select", proxyInput{NodeID: id}, &pauseVersion) }, mobileJobReply)
+	s.launchJob(w, "proxy", func() error {
+		return s.changeProxy(action, proxyInput{NodeID: input.NodeID, SourceID: input.SourceID}, &pauseVersion)
+	}, mobileJobReply)
 }
 
 func (s *Server) mobileProxyDelay(w http.ResponseWriter, r *http.Request) {

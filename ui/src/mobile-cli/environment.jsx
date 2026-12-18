@@ -4,7 +4,7 @@ import { Doodle } from "./doodles";
 import { Confirm, Sheet } from "./sheet";
 import { environment } from "./services.mjs";
 import { accessDenied } from "./transport.mjs";
-import { environmentSummary } from "./environment-state.mjs";
+import { environmentSummary, proxyLabel } from "./environment-state.mjs";
 import { haptic } from "./device-navigation.mjs";
 
 export function useEnvironment({ active, visible, onDenied }) {
@@ -88,7 +88,7 @@ export function EnvironmentView({ env, onDenied }) {
         <div><dt>外网</dt><dd><span className={"chip " + (status?.network?.mode === "open" ? "ok" : status?.network?.mode === "checking" ? "busy" : "off")}>
           {status?.network?.mode === "open" ? "已开启" : status?.network?.mode === "checking" ? "检测中" : "已关闭"}</span></dd></div>
         {status?.network?.exit_ip && <div><dt>出口地址</dt><dd className="mono">{status.network.exit_ip}</dd></div>}
-        <div><dt>代理节点</dt><dd>{status?.proxy?.selected_name || status?.proxy?.state_label || "未设置"}</dd></div>
+        <div><dt>代理节点</dt><dd>{proxyLabel(status?.proxy)}</dd></div>
       </dl>
       {status?.network_error && <p className="note">{status.network_error}</p>}
       <button type="button" className="action secondary wide" disabled={!status || running} onClick={() => setNodes(true)}><Shuffle size={17} />切换节点</button>
@@ -96,12 +96,12 @@ export function EnvironmentView({ env, onDenied }) {
     <p className="env-foot note">停止或重启会结束终端；项目文件和浏览器登录会保留。<button type="button" className="link" onClick={refresh}><RefreshCw size={13} />刷新</button></p>
     {ask && <Confirm title={confirmText[ask][0]} confirm={confirmText[ask][2]} danger={ask === "stop"} busy={busy}
       onCancel={() => setAsk("")} onConfirm={() => run(ask)}>{confirmText[ask][1]}</Confirm>}
-    {nodes && <NodePicker selected={status?.proxy?.selected} onClose={() => setNodes(false)} onDenied={onDenied}
+    {nodes && <NodePicker onClose={() => setNodes(false)} onDenied={onDenied}
       onSwitched={() => { setNodes(false); refresh(); }} />}
   </section>;
 }
 
-function NodePicker({ selected, onClose, onSwitched, onDenied }) {
+function NodePicker({ onClose, onSwitched, onDenied }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -110,7 +110,11 @@ function NodePicker({ selected, onClose, onSwitched, onDenied }) {
   const [choice, setChoice] = useState(null);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  const measuring = useRef(null);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; measuring.current?.abort(); };
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     environment.proxy({ signal: controller.signal }).then(setData).catch((err) => {
@@ -125,6 +129,8 @@ function NodePicker({ selected, onClose, onSwitched, onDenied }) {
       .filter((source) => source.nodes.length);
   }, [data, query]);
   const test = async () => {
+    const controller = new AbortController();
+    measuring.current = controller;
     const pending = list.flatMap((s) => s.nodes).slice(0, 40);
     setTesting(true);
     let next = 0;
@@ -132,7 +138,7 @@ function NodePicker({ selected, onClose, onSwitched, onDenied }) {
       while (alive.current && next < pending.length) {
         const node = pending[next++];
         setDelays((old) => ({ ...old, [node.id]: "…" }));
-        try { const r = await environment.delay(node.id); if (alive.current) setDelays((old) => ({ ...old, [node.id]: r?.delay > 0 ? r.delay : "超时" })); }
+        try { const r = await environment.delay(node.id, { signal: controller.signal }); if (alive.current) setDelays((old) => ({ ...old, [node.id]: r?.delay > 0 ? r.delay : "超时" })); }
         catch { if (alive.current) setDelays((old) => ({ ...old, [node.id]: "失败" })); }
       }
     };
@@ -141,25 +147,45 @@ function NodePicker({ selected, onClose, onSwitched, onDenied }) {
   };
   const confirm = async () => {
     setBusy(true); setError("");
-    try { await environment.select(choice.id); haptic("success"); onSwitched(); }
+    try {
+      if (choice.source_id) await environment.auto(choice.source_id);
+      else await environment.select(choice.id);
+      haptic("success"); onSwitched();
+    }
     catch (err) { if (accessDenied(err)) onDenied?.(err); else setError(err.message); setChoice(null); }
     finally { if (alive.current) setBusy(false); }
   };
+  const selected = data?.selected;
+  const sources = data?.sources || [];
+  const autoOptions = [
+    { id: "all", name: "全部来源", node_count: sources.reduce((n, s) => n + s.node_count, 0) },
+    ...sources,
+  ];
   return <Sheet title="切换节点" onClose={onClose} full className="node-picker">
     <div className="search-field"><Search size={16} /><input type="search" placeholder="搜索节点" value={query} onChange={(e) => setQuery(e.target.value)} />
       <button type="button" className="chip-button" disabled={testing || !list.length} onClick={test}>{testing ? <LoaderCircle size={14} className="spin" /> : <Gauge size={14} />}测速</button></div>
     {error && <div className="notice" role="alert">{error}</div>}
     {!data && !error && <p className="note center"><LoaderCircle size={16} className="spin" /> 正在读取节点…</p>}
     {data && !list.length && <p className="note center">{query ? "没有匹配的节点。" : "还没有可用节点，请在电脑上导入订阅。"}</p>}
+    {data?.mode && sources.length > 0 && !query && <section className="node-source">
+      <h3>整份最低延迟</h3>
+      <ul>{autoOptions.map((s) => <li key={s.id}>
+        <button type="button" aria-current={data.auto_source === s.id || undefined} disabled={!s.node_count}
+          onClick={() => data.auto_source !== s.id && setChoice({ source_id: s.id, name: "整份最低延迟 · " + s.name })}>
+          <span className="node-name">{s.name}<small>{s.node_count} 个节点</small></span>
+          {data.auto_source === s.id && <Check size={17} className="node-check" />}
+        </button>
+      </li>)}</ul>
+    </section>}
     {list.map((source) => <section key={source.id} className="node-source">
       <h3>{source.name}{source.error && <small className="bad"> · {source.error}</small>}</h3>
       <ul>{source.nodes.map((node) => <li key={node.id}><button type="button" aria-current={node.id === selected ? "true" : undefined} onClick={() => node.id !== selected && setChoice(node)}>
-        <span className="node-name">{node.name}<small>{node.type}</small></span>
+        <span className="node-name">{node.name}<small>{node.type}{data.mode === "auto" && data.active_node === node.id && " · 当前优选"}</small></span>
         {delays[node.id] != null && <span className={"delay" + (typeof delays[node.id] === "number" ? delays[node.id] < 300 ? " fast" : delays[node.id] < 800 ? " ok" : " slow" : "")}>{typeof delays[node.id] === "number" ? delays[node.id] + " ms" : delays[node.id]}</span>}
         {node.id === selected && <Check size={17} className="node-check" />}
       </button></li>)}</ul>
     </section>)}
     {choice && <Confirm title={"切换到 " + choice.name + "？"} confirm="切换" busy={busy} onCancel={() => setChoice(null)} onConfirm={confirm}>
-      切换期间外网会短暂关闭，重新检测通过后自动恢复。</Confirm>}
+      切换期间外网会短暂关闭，重新检测通过后自动恢复。{choice.source_id && "自动切换可能改变出口 IP，仍须符合已保存的出口规则。"}</Confirm>}
   </Sheet>;
 }

@@ -11,11 +11,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -111,12 +114,26 @@ func Validate(ctx context.Context, profile string, s Store) error {
 	}
 	return nil
 }
+
+// Keep a separate connection pool per private socket using the socket
+// directory as HTTP authority. The dialer never uses TCP or host proxies.
+type socketKey struct{}
+
+var coreClient = &http.Client{
+	Transport: &http.Transport{
+		IdleConnTimeout: 30 * time.Second,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", ctx.Value(socketKey{}).(string))
+		},
+	},
+	Timeout:       10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") },
+}
+
 func API(ctx context.Context, profile, method, path string, body any, reply any) error {
-	tr := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", Socket(profile))
-	}}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	socket := Socket(profile)
+	ctx = context.WithValue(ctx, socketKey{}, socket)
+	authority := filepath.Base(filepath.Dir(socket))
 	var data []byte
 	var err error
 	if body != nil {
@@ -125,12 +142,12 @@ func API(ctx context.Context, profile, method, path string, body any, reply any)
 			return &coreError{stage: "api.encode", err: err}
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://cage-proxy"+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+authority+path, bytes.NewReader(data))
 	if err != nil {
 		return &coreError{stage: "api.request", err: err}
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := client.Do(req)
+	res, err := coreClient.Do(req)
 	if err != nil {
 		return &coreError{stage: "api.transport", err: err}
 	}
@@ -150,44 +167,131 @@ func Running(ctx context.Context, profile string, s Store) bool {
 }
 
 func checkRunning(ctx context.Context, profile string, s Store) error {
+	_, err := RunningSelection(ctx, profile, s)
+	return err
+}
+
+type LiveSelection struct {
+	NodeID string
+	Hops   []ResolvedHop
+}
+
+// RunningSelection returns the active node from the same readiness snapshot.
+func RunningSelection(ctx context.Context, profile string, s Store) (LiveSelection, error) {
 	var cfg struct {
 		Port         int    `json:"mixed-port"`
 		Interface    string `json:"interface-name"`
 		UnifiedDelay bool   `json:"unified-delay"`
 	}
-	var group struct {
-		Now string `json:"now"`
-	}
 	bound, err := BoundInterface(filepath.Join(Dir(profile), "config.yaml"))
 	if err != nil || bound == "" {
-		return &coreError{stage: "readiness.bound-interface", err: err}
+		return LiveSelection{}, &coreError{stage: "readiness.bound-interface", err: err}
 	}
 	if err := API(ctx, profile, "GET", "/configs", nil, &cfg); err != nil {
-		return &coreError{stage: "readiness.configs", err: err}
+		return LiveSelection{}, &coreError{stage: "readiness.configs", err: err}
 	}
 	if cfg.Port != s.Port {
-		return &coreError{stage: "readiness.port"}
+		return LiveSelection{}, &coreError{stage: "readiness.port"}
 	}
 	if cfg.Interface != bound {
-		return &coreError{stage: "readiness.interface"}
+		return LiveSelection{}, &coreError{stage: "readiness.interface"}
 	}
 	if !cfg.UnifiedDelay {
-		return &coreError{stage: "readiness.unified-delay"}
+		return LiveSelection{}, &coreError{stage: "readiness.unified-delay"}
 	}
-	if err := API(ctx, profile, "GET", "/proxies/"+Group, nil, &group); err != nil {
-		return &coreError{stage: "readiness.group", err: err}
+	id, err := readSelection(ctx, profile, s)
+	if err != nil {
+		return LiveSelection{}, err
 	}
-	if group.Now != s.Selected {
-		return &coreError{stage: "readiness.selection"}
+	live := LiveSelection{NodeID: id}
+	if !s.IsAuto() && len(s.RouteHops) > 0 {
+		live.Hops, err = s.liveHops(ctx, profile)
+		if err != nil {
+			return LiveSelection{}, err
+		}
 	}
-	return nil
+	return live, nil
 }
+
+func ActiveNode(ctx context.Context, profile string, s Store) (string, bool) {
+	node, err := readSelection(ctx, profile, s)
+	return node, err == nil
+}
+
+type coreGroup struct {
+	Now  string   `json:"now"`
+	Type string   `json:"type"`
+	All  []string `json:"all"`
+}
+
+// liveHops verifies the complete ordered pool, including fallback priority.
+func (s Store) liveHops(ctx context.Context, profile string) ([]ResolvedHop, error) {
+	hops, err := s.resolveHops()
+	if err != nil {
+		return nil, err
+	}
+	for i, h := range hops {
+		if h.Relay == nil {
+			continue
+		}
+		var g coreGroup
+		if err := API(ctx, profile, "GET", "/proxies/"+h.GroupName, nil, &g); err != nil {
+			return nil, err
+		}
+		if !strings.EqualFold(g.Type, strings.ReplaceAll(h.Relay.Strategy, "-", "")) || !slices.Equal(g.All, h.Candidates) || !slices.Contains(g.All, g.Now) {
+			return nil, &coreError{stage: "readiness.relay"}
+		}
+		hops[i].ActiveNodeID = g.Now
+	}
+	return hops, nil
+}
+
+func readSelection(ctx context.Context, profile string, s Store) (string, error) {
+	var group coreGroup
+	if err := API(ctx, profile, "GET", "/proxies/"+Group, nil, &group); err != nil {
+		return "", &coreError{stage: "readiness.group", err: err}
+	}
+	if !s.IsAuto() {
+		if group.Now == "" || group.Now != s.Selected {
+			return "", &coreError{stage: "readiness.selection"}
+		}
+		return group.Now, nil
+	}
+	sources, count, err := s.autoSources()
+	if err != nil || !strings.EqualFold(group.Type, "URLTest") || len(group.All) != count || group.Now == "" {
+		return "", &coreError{stage: "readiness.pool", err: err}
+	}
+	remaining := make(map[string]bool, count)
+	for _, src := range sources {
+		for _, n := range src.Nodes {
+			remaining[n.ID] = true
+		}
+	}
+	if !remaining[group.Now] {
+		return "", &coreError{stage: "readiness.selection"}
+	}
+	for _, id := range group.All {
+		if !remaining[id] {
+			return "", &coreError{stage: "readiness.pool"}
+		}
+		delete(remaining, id)
+	}
+	return group.Now, nil
+}
+
+func RetestAutoGroup(ctx context.Context, profile string) (map[string]int, error) {
+	var delays map[string]int
+	err := API(ctx, profile, "GET", "/group/"+Group+"/delay?timeout=5000&url="+url.QueryEscape(DelayURL), nil, &delays)
+	return delays, err
+}
+
 func label(profile string) string {
 	h := sha256.Sum256([]byte(profile))
 	return fmt.Sprintf("local.claude-cage.managed-proxy.%x", h[:8])
 }
 func servicePath(profile string) string { return filepath.Join(Dir(profile), "managed-service.plist") }
 func Stop(profile string) error {
+	defer coreClient.CloseIdleConnections()
 	if runtime.GOOS == "windows" {
 		return stopWindowsCore(profile)
 	}

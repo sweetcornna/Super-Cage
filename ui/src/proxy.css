@@ -817,3 +817,57 @@
     transition: none;
   }
 }
+
+.proxy-route-heading,
+.proxy-source-actions,
+.proxy-auto-current {
+  flex-wrap: wrap;
+}
+:is(.settings-content, .initialization) .proxy-source-actions .proxy-auto-shortcut {
+  width: auto;
+  padding: 0 8px;
+  font-size: var(--fs-caption);
+  color: var(--ink);
+}
+.proxy-auto {
+  margin: 18px 0;
+}
+.proxy-auto-current,
+.proxy-relay-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: var(--fs-secondary);
+}
+.proxy-auto-current span,
+.proxy-relay-member span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.proxy-auto-current strong {
+  color: var(--green);
+}
+.proxy-relay-mode {
+  margin-bottom: 8px;
+}
+.proxy-relay-pool {
+  display: grid;
+  gap: 6px;
+}
+.proxy-relay-member {
+  margin: 0;
+}
+@media (max-width: 700px) {
+  .proxy-node-role.proxy-preferred {
+    display: inline;
+  }
+  .proxy-source {
+    flex-direction: column;
+  }
+  :is(.settings-content, .initialization) .proxy-route-mode button {
+    padding-inline: 6px;
+    white-space: nowrap;
+  }
+}
