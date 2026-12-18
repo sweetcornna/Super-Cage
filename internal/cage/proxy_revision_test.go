@@ -157,6 +157,15 @@ func TestProxyRevisionControlUpdatesHostRunningRecord(t *testing.T) {
 	if err = cfg.CheckRunning(state); err == nil {
 		t.Fatal("old configuration still matches running record")
 	}
+	report := fixtureGrant(t, g)
+	next.Timezone = "Europe/London"
+	write(next)
+	if _, err := client.Renew(t.Context(), report.ID); err == nil || g.Status().Mode != GateClosed {
+		t.Fatal("renewed the old report after a configuration change")
+	}
+	if _, err := client.BeginCheck(t.Context()); err == nil {
+		t.Fatal("started a check on an outdated configuration")
+	}
 }
 
 func TestProxyRevisionCompletesOnlyMissingExitAnchor(t *testing.T) {

@@ -202,6 +202,13 @@ func (g *EgressGate) SyncProxyRevision(cfg Config) error {
 	return nil
 }
 
+func (g *EgressGate) matchesConfiguration(cfg Config) bool {
+	fingerprint := cfg.Fingerprint()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.state.Configuration == fingerprint
+}
+
 func (g *EgressGate) Status() GateStatus {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -327,7 +334,7 @@ func (g *EgressGate) SetFault(fault bool) error {
 
 func (g *EgressGate) Grant(report SafetyReport) error {
 	g.mu.Lock()
-	if g.state.Mode != GateChecking || !g.validLocked(g.epoch) || report.CheckID != g.state.CheckID || report.CreatedAt.Before(g.state.CheckStartedAt) {
+	if g.state.Mode != GateChecking || g.state.Fault || !g.validLocked(g.epoch) || report.CheckID != g.state.CheckID || report.CreatedAt.Before(g.state.CheckStartedAt) {
 		g.mu.Unlock()
 		return errors.New("检测会话已失效，请重新检测")
 	}
@@ -496,7 +503,12 @@ func (c *gateConn) Read(b []byte) (int, error) {
 		_ = c.Close()
 		return 0, ErrGateClosed
 	}
-	return c.Conn.Read(b)
+	n, err := c.Conn.Read(b)
+	// A blocked read may finish after revocation, before Close reaches it.
+	if n > 0 && !c.valid() {
+		return 0, ErrGateClosed
+	}
+	return n, err
 }
 func (c *gateConn) Write(b []byte) (int, error) {
 	if !c.valid() {

@@ -105,7 +105,7 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 			var command gateCommand
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 			decoder.DisallowUnknownFields()
-			if decoder.Decode(&command) != nil {
+			if decoder.Decode(&command) != nil || decoder.Decode(new(any)) != io.EOF {
 				w.WriteHeader(400)
 				return
 			}
@@ -118,8 +118,13 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 				// Keep the wire/storage limit without splitting a UTF-8 character.
 				command.Reason = gateCloseReason(command.Reason)
 			}
+			var cfg Config
 			if command.Action == "check" || command.Action == "grant" || command.Action == "renew" || command.Action == "proxy-revision" {
-				cfg, e := Load(configPath)
+				var e error
+				cfg, e = Load(configPath)
+				if e == nil && command.Action != "proxy-revision" && !gate.matchesConfiguration(cfg) {
+					e = errors.New("配置已变更，请重启环境并重新检测")
+				}
 				if e == nil {
 					e = cfg.RequireManagedProxy(filepath.Dir(configPath))
 				}
@@ -132,14 +137,11 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 			}
 			switch command.Action {
 			case "proxy-revision":
-				cfg, e := Load(configPath)
-				if e != nil {
-					operationError = e
+				operationError = gate.SyncProxyRevision(cfg)
+				if operationError == nil {
+					operationError = cfg.RecordRunningAt(instanceDir)
 				} else {
-					operationError = gate.SyncProxyRevision(cfg)
-					if operationError == nil {
-						operationError = cfg.RecordRunningAt(instanceDir)
-					}
+					gate.Close("配置已变更，请重启环境并重新检测")
 				}
 			case "check":
 				operationError = gate.BeginCheck()
@@ -188,7 +190,7 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 				if err == nil {
 					err = cfg.RequireManagedProxy(filepath.Dir(configPath))
 				}
-				if err != nil || cfg.Fingerprint() != gate.Status().Configuration {
+				if err != nil || !gate.matchesConfiguration(cfg) {
 					gate.Close("配置已变更或无法读取，请重启环境并重新检测")
 				}
 			}

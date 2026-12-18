@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -352,5 +353,52 @@ func TestShortenedLeaseCannotExtendAuthorization(t *testing.T) {
 	}
 	if state := g.Status(); state.Mode != GateClosed || state.Reason != "检查或监测授权已到期" {
 		t.Fatalf("short lease did not close by its timer: %+v", state)
+	}
+}
+
+func TestGateRejectsFaultGrantAndLateRead(t *testing.T) {
+	g := fixtureGate(t)
+	if err := g.BeginCheck(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.SetFault(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Grant(fixtureSafetyReport(g)); err == nil {
+		t.Fatal("granted during outage drill")
+	}
+	fixtureGrant(t, g)
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	conn, err := g.track(&revokedReadConn{Conn: client, gate: g}, g.Status().Epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || err != ErrGateClosed {
+		t.Fatalf("read after revoke: %d, %v", n, err)
+	}
+}
+
+type revokedReadConn struct {
+	net.Conn
+	gate *EgressGate
+}
+
+func (c *revokedReadConn) Read(p []byte) (int, error) {
+	c.gate.Close("revoked during read")
+	p[0] = 'x'
+	return 1, nil
+}
+
+func TestLoadRejectsHiddenTrailingConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	data, _ := json.Marshal(DefaultConfig())
+	data = append(data, strings.Repeat(" ", (64<<10)-len(data))+"{}"...)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("accepted a second configuration after the read limit")
 	}
 }
