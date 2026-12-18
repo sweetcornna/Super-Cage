@@ -531,19 +531,29 @@ export function createNativeBrowserService(options = {}) {
           ...size, deviceScaleFactor: displayScale, mobile: false,
           viewport: { x: 0, y: 0, ...size, scale: displayScale },
         });
+        // Windows screenshots can themselves temporarily resize the compositor
+        // to physical pixels. Keep their damage stream at CSS size so it does
+        // not alternate between the two surfaces and request more screenshots.
+        const captureScale = mac || streaming ? displayScale : 1;
         await connection.send("Page.startScreencast", {
           format: "jpeg", quality: 85,
-          maxWidth: Math.round(size.width * displayScale), maxHeight: Math.round(size.height * displayScale),
+          maxWidth: Math.round(size.width * captureScale), maxHeight: Math.round(size.height * captureScale),
         });
         if (!mac && !options.remoteHeadless && !(options.testing && options.headless !== false)) {
           await connection.send("Emulation.setFocusEmulationEnabled", { enabled: false });
         }
-        let timeout;
-        try {
-          await Promise.race([first, new Promise((_, reject) => {
-            timeout = setTimeout(() => reject(failure("frame_unavailable", "浏览器画面流尚未就绪")), 5000);
-          })]);
-        } finally { clearTimeout(timeout); }
+        if (!mac && !streaming) {
+          // The first full-density screenshot needs no damage notification.
+          // A static page may not paint again after the viewer reconnects.
+          capture.latest ??= { sequence: token() };
+        } else {
+          let timeout;
+          try {
+            await Promise.race([first, new Promise((_, reject) => {
+              timeout = setTimeout(() => reject(failure("frame_unavailable", "浏览器画面流尚未就绪")), 5000);
+            })]);
+          } finally { clearTimeout(timeout); }
+        }
       } catch (error) {
         await stopCapture(tab.page);
         if (!streaming) throw error;
@@ -570,7 +580,7 @@ export function createNativeBrowserService(options = {}) {
           capture.screenshotError = null;
           throw error;
         }
-        if (!capture.screenshot && capture.completed?.sequence !== frame.sequence) {
+        if (!capture.screenshot && capture.renderedDamage !== frame.sequence) {
           const damage = frame, started = performance.now();
           const document = tab.document, geometry = tab.geometry;
           capture.screenshot = tab.page.screenshot({ type: "jpeg", quality: 85, caret: "initial" }).then(bytes => {
@@ -578,7 +588,11 @@ export function createNativeBrowserService(options = {}) {
             captureMetrics.total_ms += performance.now() - started;
             if (captures.get(tab.page) !== capture || tab.document !== document || tab.geometry !== geometry)
               throw failure("target_changed", "Input target changed");
-            capture.completed = { jpeg: bytes.toString("base64"), sequence: damage.sequence };
+            // Chromium can report a different damage surface for the same
+            // full-density pixels. Consume that damage without resending the image.
+            capture.renderedDamage = damage.sequence;
+            const jpeg = bytes.toString("base64");
+            if (capture.completed?.jpeg !== jpeg) capture.completed = { jpeg, sequence: damage.sequence };
           });
           // Observe failures even when the viewer disconnects before polling
           // again. The next read reports them instead of serving stale pixels.
