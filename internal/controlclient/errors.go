@@ -76,8 +76,8 @@ func CheckSocket(target AgentTarget, path string) error {
 	if target.Scope == "desktop" {
 		return &AgentError{Code: "invalid_input", Message: "Use local or selected scope for a workload WebSocket", NextAction: "client.context"}
 	}
-	if target.Scope == "client" && target.Connection == "" {
-		return &AgentError{Code: "invalid_input", Message: "Client sockets require an explicit connection generation", NextAction: "client.context"}
+	if (target.Scope == "client" || target.Scope == "selected") && target.Connection == "" {
+		return &AgentError{Code: "invalid_input", Message: "Remote sockets require an explicit connection generation", NextAction: "client.context"}
 	}
 	return nil
 }

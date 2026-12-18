@@ -1,8 +1,10 @@
 package attach
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -69,5 +71,31 @@ func TestParseArgsCopiedCommands(t *testing.T) {
 	// The operand first stops flag parsing: refused, never misread.
 	if _, err := ParseArgs([]string{"current", "--terminal", "0123456789abcdef"}); err == nil {
 		t.Error("operand before flags accepted")
+	}
+}
+
+func TestInputDrainsBeforeEOFAndCancelsBlockedSend(t *testing.T) {
+	a := &attacher{tty: TTY{In: strings.NewReader("last")}}
+	inputs := make(chan []byte, 1)
+	a.readInput(t.Context(), inputs)
+	if got := string(<-inputs); got != "last" {
+		t.Fatal(got)
+	}
+	if _, ok := <-inputs; ok {
+		t.Fatal("missing EOF")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a.tty.In = strings.NewReader(strings.Repeat("x", 64<<10))
+	blocked := make(chan []byte)
+	done := make(chan struct{})
+	go func() { a.readInput(ctx, blocked); close(done) }()
+	<-blocked
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("reader stuck on a full input queue")
 	}
 }

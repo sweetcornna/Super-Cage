@@ -488,7 +488,10 @@ func (a *attacher) held() <-chan time.Time {
 func (a *attacher) afterHold(inputs <-chan []byte) []byte {
 	a.hold = nil
 	select {
-	case data := <-inputs:
+	case data, ok := <-inputs:
+		if !ok {
+			return a.releaseInput()
+		}
 		return a.noteInput(data)
 	default:
 		return a.releaseInput()
@@ -848,8 +851,7 @@ func (a *attacher) run(ctx context.Context, ws *controlwire.Conn) Exit {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	inputs := make(chan []byte, 16)
-	inputDone := make(chan struct{})
-	go a.readInput(inputs, inputDone)
+	go a.readInput(ctx, inputs)
 	paste := &attachPaste{a: a}
 	for {
 		a.sendMu.Lock()
@@ -880,12 +882,13 @@ func (a *attacher) run(ctx context.Context, ws *controlwire.Conn) Exit {
 			case <-a.tty.Closed:
 				detached = true
 				break pump
-			case <-inputDone:
-				detached = true
-				break pump
 			case <-a.tty.Resized:
 				a.sendSize()
-			case data := <-inputs:
+			case data, ok := <-inputs:
+				if !ok {
+					detached = true
+					break pump
+				}
 				if detached, streamErr = a.forward(ctx, a.noteInput(data), paste); detached || streamErr != nil {
 					break pump
 				}
@@ -924,7 +927,7 @@ func (a *attacher) run(ctx context.Context, ws *controlwire.Conn) Exit {
 		if a.ended {
 			return a.endedExit(ctx)
 		}
-		next, exit, ok := a.reconnect(ctx, streamErr, inputs, inputDone, paste)
+		next, exit, ok := a.reconnect(ctx, streamErr, inputs, paste)
 		if !ok {
 			return exit
 		}
@@ -939,7 +942,7 @@ const reconnectNotice = "\r\n正在重新连接…（这期间输入的内容不
 // meanwhile are dropped, not sent late, and the first says so on screen; a
 // paste cut by the drop is dropped to its end. Ctrl-C or Ctrl-D still
 // detach an observer.
-func (a *attacher) reconnect(ctx context.Context, cause error, inputs <-chan []byte, inputDone <-chan struct{}, paste *attachPaste) (*controlwire.Conn, Exit, bool) {
+func (a *attacher) reconnect(ctx context.Context, cause error, inputs <-chan []byte, paste *attachPaste) (*controlwire.Conn, Exit, bool) {
 	// A paste still being gathered was for the dropped stream; one already
 	// passed on (longer than attach holds) is ended once the stream is back.
 	forwarded := a.inPaste && paste.pending == nil
@@ -970,9 +973,10 @@ func (a *attacher) reconnect(ctx context.Context, cause error, inputs <-chan []b
 		case r := <-done:
 			a.dropPaste, a.endPaste = a.inPaste, forwarded && r.ok
 			return r.ws, r.exit, r.ok
-		case <-inputDone:
-			return detach()
-		case data := <-inputs:
+		case data, ok := <-inputs:
+			if !ok {
+				return detach()
+			}
 			data = a.noteInput(data)
 			a.armHold()
 			if a.cfg.Observe && bytes.ContainsAny(data, "\x03\x04") {
@@ -1147,17 +1151,23 @@ func (a *attacher) writeOutput(data []byte) error {
 	return nil
 }
 
-func (a *attacher) readInput(inputs chan<- []byte, done chan<- struct{}) {
+func (a *attacher) readInput(ctx context.Context, inputs chan<- []byte) {
 	defer a.guard()
-	defer close(done)
+	// EOF must follow the last queued keystrokes, including a final read
+	// returning both bytes and an error.
+	defer close(inputs)
 	if a.tty.In == nil {
 		return
 	}
 	buffer := make([]byte, 32<<10)
-	for {
+	for ctx.Err() == nil {
 		n, err := a.tty.In.Read(buffer)
 		if n > 0 {
-			inputs <- append([]byte(nil), buffer[:n]...)
+			select {
+			case inputs <- append([]byte(nil), buffer[:n]...):
+			case <-ctx.Done():
+				return
+			}
 		}
 		if err != nil {
 			return

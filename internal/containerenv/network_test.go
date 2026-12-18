@@ -176,3 +176,35 @@ func TestProcessEndpointClosesIdleProcess(t *testing.T) {
 		t.Fatal("idle helper was not reaped")
 	}
 }
+
+func TestFrameReadReusesStorageAcrossShortReads(t *testing.T) {
+	guest, endpoint := net.Pipe()
+	defer guest.Close()
+	defer endpoint.Close()
+	mac, _ := net.ParseMAC(GuestMAC)
+	var frames bytes.Buffer
+	for _, size := range []int{maxFrameSize, 14} {
+		frame := bytes.Repeat([]byte{0x5a}, size)
+		copy(frame[6:], mac)
+		if err := writeFrame(&frames, frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	go func() { _, _ = guest.Write(frames.Bytes()); guest.Close() }()
+	reader := &boundedFrameConnection{Conn: endpoint}
+	var got bytes.Buffer
+	var small [3]byte
+	for {
+		n, err := reader.Read(small[:])
+		got.Write(small[:n])
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(got.Bytes(), frames.Bytes()) {
+		t.Fatal("frame header or payload changed")
+	}
+}

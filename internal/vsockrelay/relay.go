@@ -26,6 +26,7 @@ package vsockrelay
 
 import (
 	"bufio"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -143,6 +144,9 @@ func proof(secret []byte, label string, relayNonce, gatewayNonce []byte) []byte 
 // It sends nothing until the peer has spoken as a relay, and returns nil only
 // once the peer proved the secret and reached the workbench.
 func Authenticate(conn net.Conn, secret []byte) error {
+	if len(secret) != SecretSize {
+		return ErrUnauthenticated
+	}
 	_ = conn.SetDeadline(time.Now().Add(HandshakeTimeout))
 	defer conn.SetDeadline(time.Time{})
 	hello := make([]byte, helloSize)
@@ -196,26 +200,37 @@ type Relay struct {
 
 // Serve accepts connections until the listener fails or is closed.
 func (r *Relay) Serve(listener Listener) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	var active sync.WaitGroup
+	defer func() { cancel(); active.Wait() }()
 	for {
 		conn, peer, err := listener.Accept()
 		if err != nil {
 			return err
 		}
-		go r.ServeConn(conn, peer)
+		active.Go(func() { r.serveConn(ctx, conn, peer) })
 	}
 }
 
 // ServeConn relays one connection whose peer has the given vsock address.
 func (r *Relay) ServeConn(conn net.Conn, peer uint32) {
-	if peer != HostCID {
+	r.serveConn(context.Background(), conn, peer)
+}
+
+func (r *Relay) serveConn(ctx context.Context, conn net.Conn, peer uint32) {
+	if peer != HostCID || len(r.Secret) != SecretSize {
 		_ = conn.Close()
 		return
 	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	target, ok := r.admit(conn)
 	if !ok {
 		_ = conn.Close()
 		return
 	}
+	stopTarget := context.AfterFunc(ctx, func() { _ = target.Close() })
+	defer stopTarget()
 	splice(conn, target)
 }
 
@@ -257,19 +272,19 @@ func (r *Relay) admit(conn net.Conn) (net.Conn, bool) {
 }
 
 func splice(a, b net.Conn) {
-	done := make(chan struct{}, 2)
+	done := make(chan struct{})
 	forward := func(dst, src net.Conn) {
-		_, _ = io.Copy(dst, src)
-		if half, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = half.CloseWrite()
-		} else {
-			_ = dst.Close()
+		// Only a clean FIN permits the reverse stream to finish on its own.
+		if _, err := io.Copy(dst, src); err == nil {
+			if half, ok := dst.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
+				return
+			}
 		}
-		done <- struct{}{}
+		_ = dst.Close()
+		_ = src.Close()
 	}
-	go forward(a, b)
-	go forward(b, a)
-	<-done
+	go func() { forward(a, b); close(done) }()
+	forward(b, a)
 	<-done
 	_ = a.Close()
 	_ = b.Close()
@@ -296,7 +311,6 @@ func run(stdin io.Reader, stderr io.Writer, listen func(uint32) (Listener, error
 		fmt.Fprintf(stderr, "cage vsock-relay: cannot listen on vsock port %d: %v\n", config.Listen, err)
 		return 1
 	}
-	defer listener.Close()
 	relay := &Relay{Secret: config.Secret, Target: func() (net.Conn, error) { return dial(config.Target) }}
 	served := make(chan error, 1)
 	go func() { served <- relay.Serve(listener) }()
@@ -307,8 +321,11 @@ func run(stdin io.Reader, stderr io.Writer, listen func(uint32) (Listener, error
 	}()
 	select {
 	case <-ended:
+		_ = listener.Close()
+		<-served
 		return 0 // the gateway or its bridge went away
 	case err := <-served:
+		_ = listener.Close()
 		fmt.Fprintf(stderr, "cage vsock-relay: %v\n", err)
 		return 1
 	}

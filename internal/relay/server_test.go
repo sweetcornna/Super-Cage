@@ -343,3 +343,28 @@ func TestPublicRoomCreationKeepsRoleAuthentication(t *testing.T) {
 		dial(t, server.URL, room, "host", room.HostToken, http.StatusSwitchingProtocols)
 	}
 }
+
+func TestRelayReusesFramesWithoutLeakingPriorPayload(t *testing.T) {
+	_, server := testServer(t, Config{})
+	i := createRoom(t, server.URL, testAdmin, http.StatusCreated)
+	host := dial(t, server.URL, i, "host", i.HostToken, http.StatusSwitchingProtocols)
+	client := dial(t, server.URL, i, "client", i.ClientToken, http.StatusSwitchingProtocols)
+	for _, payload := range [][]byte{bytes.Repeat([]byte{42}, MaxFrameSize), nil, []byte("end")} {
+		if err := host.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+			t.Fatal(err)
+		}
+		read(t, client, payload)
+	}
+}
+
+func TestRelayRejectsMultipleOrigins(t *testing.T) {
+	service, _ := testServer(t, Config{})
+	req := httptest.NewRequest("POST", "/v1/rooms", nil)
+	req.Header["Origin"] = []string{"", "https://example.test"}
+	req.Header.Set("Authorization", "Bearer "+testAdmin)
+	w := httptest.NewRecorder()
+	service.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", w.Code)
+	}
+}

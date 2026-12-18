@@ -306,3 +306,42 @@ func TestSocketHandshakeIsChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestIncompleteRepliesDoNotLookComplete(t *testing.T) {
+	for _, raw := range []string{
+		"HTTP/1.1 200 OK\nContent-Length: 0\n\n",
+		"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}",
+	} {
+		r := bufio.NewReader(strings.NewReader(raw))
+		reply, err := readReply(r)
+		if err == nil {
+			_, err = readBody(r, reply, replyLimit)
+		}
+		if err == nil {
+			t.Fatalf("accepted %q", raw)
+		}
+	}
+	c := &Conn{r: bufio.NewReader(bytes.NewReader([]byte{BinaryMessage, 1, 'x'}))}
+	if _, _, err := c.ReadMessage(16); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("missing continuation: %v", err)
+	}
+}
+
+func TestPongRestoresWriteDeadline(t *testing.T) {
+	client, peer := net.Pipe()
+	defer client.Close()
+	defer peer.Close()
+	c := &Conn{conn: client}
+	if err := c.SetWriteDeadline(time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, peer) }()
+	if err := c.writeControl(opPong, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteMessage(BinaryMessage, []byte("late")); err == nil {
+		t.Fatal("pong erased caller's deadline")
+	}
+}

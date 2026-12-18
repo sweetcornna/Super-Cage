@@ -394,7 +394,7 @@ func readReply(r *bufio.Reader) (reply, error) {
 	}
 	version, rest, _ := strings.Cut(line, " ")
 	code, _, _ := strings.Cut(rest, " ")
-	if !strings.HasPrefix(version, "HTTP/1.") || len(code) != 3 {
+	if (version != "HTTP/1.1" && version != "HTTP/1.0") || len(code) != 3 {
 		return out, errors.New("malformed reply")
 	}
 	out.version = version
@@ -407,6 +407,9 @@ func readReply(r *bufio.Reader) (reply, error) {
 			return out, err
 		}
 		if line == "" {
+			if out.chunked && out.contentLength >= 0 {
+				return out, errors.New("ambiguous reply length")
+			}
 			return out, nil
 		}
 		name, value, ok := strings.Cut(line, ":")
@@ -424,7 +427,7 @@ func readReply(r *bufio.Reader) (reply, error) {
 			}
 			out.contentLength = n
 		case "transfer-encoding":
-			if !strings.EqualFold(value, "chunked") {
+			if out.chunked || !strings.EqualFold(value, "chunked") {
 				return out, errors.New("unsupported transfer encoding")
 			}
 			out.chunked = true
@@ -446,8 +449,8 @@ func readLine(r *bufio.Reader, budget *int) (string, error) {
 		if *budget < 0 {
 			return "", errors.New("reply headers too large")
 		}
-		line = append(line, chunk...)
 		if err == bufio.ErrBufferFull {
+			line = append(line, chunk...)
 			continue
 		}
 		if err != nil {
@@ -456,9 +459,14 @@ func readLine(r *bufio.Reader, budget *int) (string, error) {
 			}
 			return "", err
 		}
-		break
+		if len(line) > 0 {
+			chunk = append(line, chunk...)
+		}
+		if len(chunk) < 2 || chunk[len(chunk)-2] != '\r' || bytes.IndexByte(chunk[:len(chunk)-2], '\r') >= 0 {
+			return "", errors.New("malformed reply line ending")
+		}
+		return string(chunk[:len(chunk)-2]), nil
 	}
-	return strings.TrimRight(string(line), "\r\n"), nil
 }
 
 // readBody reads at most limit bytes of the reply's body; the rest is left
@@ -469,18 +477,18 @@ func readBody(r *bufio.Reader, reply reply, limit int) ([]byte, error) {
 	case reply.chunked:
 		body = &chunkedReader{r: r}
 	case reply.contentLength >= 0:
-		body = io.LimitReader(r, reply.contentLength)
+		data := make([]byte, min(reply.contentLength, int64(limit)))
+		if _, err := io.ReadFull(r, data); err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		return data, nil
 	default:
 		body = r // until the controller closes the connection
 	}
-	data, err := io.ReadAll(io.LimitReader(body, int64(limit)))
-	if err != nil {
-		return nil, err
-	}
-	if !reply.chunked && reply.contentLength > int64(len(data)) && len(data) < limit {
-		return nil, io.ErrUnexpectedEOF
-	}
-	return data, nil
+	return io.ReadAll(io.LimitReader(body, int64(limit)))
 }
 
 // chunkedReader decodes a chunked body.
@@ -509,7 +517,10 @@ func (c *chunkedReader) Read(p []byte) (int, error) {
 			c.done = true
 			for { // trailers end with an empty line
 				line, err := readLine(c.r, &budget)
-				if err != nil || line == "" {
+				if err != nil {
+					return 0, err
+				}
+				if line == "" {
 					return 0, io.EOF
 				}
 			}
