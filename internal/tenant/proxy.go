@@ -11,14 +11,13 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"path"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/sylvinus/agent-vm/internal/mobilelink"
+	"github.com/sylvinus/agent-vm/internal/webfront"
 )
 
 const enterHTML = `<!doctype html>
@@ -71,13 +70,6 @@ try {
   action.hidden = false;
 });`
 
-func validPath(target *url.URL) bool {
-	value := target.Path
-	escaped := strings.ToLower(target.EscapedPath())
-	return strings.HasPrefix(value, "/") && (path.Clean(value) == value || (value != "//" && path.Clean(value)+"/" == value)) &&
-		!strings.Contains(value, `\`) && !strings.Contains(escaped, "%2f") && strings.IndexFunc(value, unicode.IsControl) < 0
-}
-
 func internalPath(value string) bool {
 	if strings.HasPrefix(value, "/api/client/") && value != "/api/client/context" && value != "/api/client/about" {
 		return true
@@ -103,7 +95,7 @@ func (s *Server) workbench(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' "+wsScheme+"://"+r.Host+"; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; worker-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'"+ancestors)
-	upgrade := len(r.Header.Values("Upgrade")) != 0
+	upgrade := webfront.IsUpgrade(r)
 	if !ownSource(r, origin, !safeMethod(r.Method) || upgrade) {
 		refuseOrigin(w)
 		return
@@ -115,7 +107,7 @@ func (s *Server) workbench(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	metadata := r.URL.Path == "/api/client/about" || r.URL.Path == "/api/client/context"
-	if (metadata && (r.Method != http.MethodGet || upgrade)) || (upgrade && (r.Method != http.MethodGet || len(r.Header.Values("Upgrade")) != 1 || !strings.EqualFold(r.Header.Get("Upgrade"), "websocket"))) || r.Method == http.MethodTrace || internalPath(r.URL.Path) {
+	if (metadata && (r.Method != http.MethodGet || upgrade)) || (upgrade && !webfront.ValidWebSocketUpgrade(r)) || r.Method == http.MethodTrace || internalPath(r.URL.Path) {
 		notFound(w)
 		return
 	}
@@ -322,16 +314,6 @@ func frameHeaders(dst, src http.Header) {
 	}
 }
 
-func selectHeaders(src http.Header, names ...string) http.Header {
-	result := make(http.Header)
-	for _, name := range names {
-		for _, value := range src.Values(name) {
-			result.Add(name, value)
-		}
-	}
-	return result
-}
-
 func (workspace *Workspace) proxy(origin string, fault, suspect func()) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Transport:     proxyTransport{RoundTripper: workspace.transport, fault: fault, suspect: suspect, touch: workspace.touch},
@@ -341,7 +323,7 @@ func (workspace *Workspace) proxy(origin string, fault, suspect func()) *httputi
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.Out.URL.Scheme, req.Out.URL.Host = workspace.origin.Scheme, workspace.origin.Host
 			req.Out.Host = workspace.origin.Host
-			req.Out.Header = selectHeaders(req.Out.Header, requestHeaders...)
+			req.Out.Header = webfront.SelectHeaders(req.Out.Header, requestHeaders...)
 			req.Out.Trailer = nil
 			req.Out.Header.Set("Origin", workspace.origin.String())
 			req.Out.Header.Set("User-Agent", "")
@@ -351,15 +333,15 @@ func (workspace *Workspace) proxy(origin string, fault, suspect func()) *httputi
 			if response.StatusCode == http.StatusUnauthorized && strings.HasPrefix(response.Request.URL.Path, "/api/") {
 				workspace.confirmSessionFailure(response.Request, fault)
 			}
-			headers := selectHeaders(response.Header, responseHeaders...)
+			headers := webfront.SelectHeaders(response.Header, responseHeaders...)
 			if target := response.Request.URL.Path; strings.HasPrefix(target, "/api/mobile/") && strings.HasSuffix(target, "/frame") {
 				frameHeaders(headers, response.Header)
 			}
 			if response.StatusCode == http.StatusSwitchingProtocols {
-				if !strings.EqualFold(response.Request.Header.Get("Upgrade"), "websocket") || !strings.EqualFold(response.Header.Get("Upgrade"), "websocket") {
+				if !webfront.ValidSwitchingResponse(response.Request, response) {
 					return errors.New("workspace protocol upgrade refused")
 				}
-				headers = selectHeaders(response.Header, "Connection", "Upgrade", "Sec-WebSocket-Accept", "Sec-WebSocket-Protocol", "Sec-WebSocket-Extensions")
+				headers = webfront.SelectHeaders(response.Header, "Connection", "Upgrade", "Sec-WebSocket-Accept", "Sec-WebSocket-Protocol", "Sec-WebSocket-Extensions")
 			}
 			if values := headers.Values("Location"); len(values) > 0 {
 				location, err := url.Parse(values[0])
@@ -367,7 +349,7 @@ func (workspace *Workspace) proxy(origin string, fault, suspect func()) *httputi
 					return errors.New("invalid workspace redirect")
 				}
 				location = response.Request.URL.ResolveReference(location)
-				if location.Scheme != workspace.origin.Scheme || location.Host != workspace.origin.Host || location.User != nil || !validPath(location) || internalPath(location.Path) {
+				if location.Scheme != workspace.origin.Scheme || location.Host != workspace.origin.Host || location.User != nil || !webfront.ValidPath(location) || internalPath(location.Path) {
 					return errors.New("workspace redirect refused")
 				}
 				browserOrigin, _ := url.Parse(origin)

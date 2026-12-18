@@ -136,11 +136,7 @@ func OpenSaved(relayOrigin, lookupToken, trustedHostPin string, device DeviceSig
 	if err != nil {
 		return nil, err
 	}
-	identity, err := remotelink.IdentityFromSigner(adapter)
-	if err != nil {
-		return nil, err
-	}
-	return openSaved(relayOrigin, lookupToken, trustedHostPin, func() (*remotelink.Identity, error) { return identity, nil })
+	return OpenSavedKey(relayOrigin, lookupToken, trustedHostPin, adapter)
 }
 
 // OpenSavedKey is OpenSaved for a computer that holds its own device key
@@ -394,6 +390,7 @@ func (c *Client) Suspend() {
 	}
 	c.suspended = true
 	c.generation++
+	c.recovery.Forget("link")
 	cancelDial := c.recoverCancel
 	c.recoverCancel = nil
 	link := c.link
@@ -417,7 +414,6 @@ func (c *Client) Resume() bool {
 		return false
 	}
 	c.suspended = false
-	c.generation++
 	link, recoverLink := c.link, c.recoverLink
 	c.mu.Unlock()
 	if !c.ensureUI() {

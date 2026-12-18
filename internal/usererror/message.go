@@ -48,8 +48,15 @@ func Display(action string, cause error, next string) error {
 	if cause == nil {
 		return nil
 	}
-	switch cause.(type) {
-	case *fs.PathError, *os.SyscallError, syscall.Errno, *exec.ExitError, net.Error:
+	if _, ok := cause.(*failure); ok {
+		return cause
+	}
+	var pathErr *fs.PathError
+	var syscallErr *os.SyscallError
+	var errno syscall.Errno
+	var exitErr *exec.ExitError
+	var networkErr net.Error
+	if errors.As(cause, &pathErr) || errors.As(cause, &syscallErr) || errors.As(cause, &errno) || errors.As(cause, &exitErr) || errors.As(cause, &networkErr) {
 		return Wrap(action, cause, next)
 	}
 	if strings.IndexFunc(cause.Error(), func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 {

@@ -192,3 +192,50 @@ func TestSourceIgnoringRangeRestartsFromTheBeginning(t *testing.T) {
 		t.Fatal("restarted archive differs")
 	}
 }
+
+func TestResumeRejectsWrongRangeAndPreservesOtherDownloads(t *testing.T) {
+	a, content, digest, path := resumeFixture(t)
+	other := path + ".other.part"
+	if err := os.WriteFile(other, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+"."+digest[:16]+".part", []byte(content[:100]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := &rangeSource{content: content}
+	client := &http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		res, err := source.RoundTrip(req)
+		res.Header.Set("Content-Range", "bytes 100-101/102")
+		return res, err
+	})}
+	if err := download(context.Background(), client, a, digest, path, func(int64) {}, func() {}); err == nil {
+		t.Fatal("accepted wrong range end and length")
+	}
+	if data, err := os.ReadFile(other); err != nil || string(data) != "other" {
+		t.Fatalf("unrelated download changed: %q %v", data, err)
+	}
+}
+
+func TestDownloadRefusesReplacedPartial(t *testing.T) {
+	a, content, digest, path := resumeFixture(t)
+	part := path + "." + digest[:16] + ".part"
+	swapped := false
+	err := download(t.Context(), responseClient(content, 200), a, digest, path, func(n int64) {
+		if swapped || n != a.Size {
+			return
+		}
+		if err := os.Rename(part, part+".old"); err != nil {
+			t.Skipf("system prevents replacement of open files: %v", err)
+		}
+		swapped = true
+		if err := os.WriteFile(part, []byte(strings.Repeat("x", len(content))), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}, func() {})
+	if !swapped || err == nil {
+		t.Fatalf("replacement was published: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("unexpected installer")
+	}
+}

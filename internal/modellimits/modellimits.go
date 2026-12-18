@@ -47,6 +47,7 @@ var table = sync.OnceValue(func() map[string]Facts {
 	if err != nil {
 		return out
 	}
+	defer zr.Close()
 	raw, err := io.ReadAll(zr)
 	if err != nil {
 		return out

@@ -593,7 +593,7 @@ func (s *start) ensureRunningLocked() error {
 	} else if err := s.boot(); err != nil {
 		return err
 	}
-	return s.afterBoot(isNew, wasRunning, wantWritable)
+	return s.afterBoot(wasRunning, wantWritable)
 }
 
 // baseMarkers are the base's markers as they were when it was cloned: nil
@@ -668,7 +668,7 @@ func (s *start) boot() error {
 // afterBoot brings the running VM's shares in line with the mode asked, by
 // a write probe on the project (which pushes the env too), then installs
 // the terminal's terminfo, runs the runtime scripts and binds single files.
-func (s *start) afterBoot(isNew, wasRunning, wantWritable bool) error {
+func (s *start) afterBoot(wasRunning, wantWritable bool) error {
 	o := s.opts
 	guest := paths.Guest(s.dir)
 	var guestEnv, guestRuntime, projectRuntime, payload string
@@ -740,6 +740,7 @@ func (s *start) afterBoot(isNew, wasRunning, wantWritable bool) error {
 			return errStop
 		}
 		s.recordPolicy()
+		wasRunning = false
 		if probe = s.probe(payload, guestEnv, guestRuntime); probe.writable != want {
 			switch {
 			case probe.writable == "lost":
@@ -787,7 +788,7 @@ func (s *start) afterBoot(isNew, wasRunning, wantWritable bool) error {
 		fmt.Fprintln(s.io.Stdout, "Running project runtime setup...")
 		s.runHostScript(projectRuntime)
 	}
-	s.bindFiles(isNew)
+	s.bindFiles(wasRunning)
 	if path := os.Getenv(cage.ConfigEnv); path != "" {
 		cfg, err := cage.Load(path)
 		if err != nil {
@@ -861,30 +862,28 @@ func (s *start) terminfo() {
 	}
 }
 
-// bindFiles binds the single files of ~/.agent-vm/volumes in place in the
-// VM, an existing VM's staged copy refreshed first, so an edit saved by
-// rename on the host shows. A bind does not survive a restart, and is
-// skipped when there.
-func (s *start) bindFiles(isNew bool) {
-	b, err := os.ReadFile(s.state.Marker(state.FileMountsOf, s.name))
-	if err != nil {
+// shares already staged the files using this VM's directory and the full
+// set of protected paths. A running VM keeps its original mounts, so only
+// bind entries that also match its record. Never use the record as a path.
+func (s *start) bindFiles(wasRunning bool) {
+	if len(s.builtFiles) == 0 {
 		return
 	}
+	var recorded map[string]bool
+	if wasRunning {
+		b, err := os.ReadFile(s.state.Marker(state.FileMountsOf, s.name))
+		if err != nil {
+			return
+		}
+		recorded = make(map[string]bool)
+		for line := range strings.SplitSeq(string(b), "\n") {
+			recorded[line] = true
+		}
+	}
 	var entries []string
-	for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
-		f := strings.SplitN(line, "|", 4)
-		if len(f) != 4 || f[1] == "" {
-			continue
-		}
-		switch {
-		case isNew:
-		case !exists(f[0]):
-			s.warnf("Warning: Mount source '%s' no longer exists; VM will see the last-staged copy.", f[0])
-		case !mounts.Stage(f[0], f[1], s.io.Stderr):
-			s.warnf("Warning: Failed to refresh staged '%s'; VM may see stale content.", f[0])
-		}
-		if f[2] != "" && f[3] != "" {
-			entries = append(entries, f[2]+"|"+f[3])
+	for _, file := range s.builtFiles {
+		if !wasRunning || recorded[file.Line()] {
+			entries = append(entries, file.BindSrc+"|"+file.BindDst)
 		}
 	}
 	if len(entries) == 0 {

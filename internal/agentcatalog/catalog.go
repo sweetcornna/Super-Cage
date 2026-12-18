@@ -6,7 +6,7 @@ package agentcatalog
 
 import (
 	"errors"
-	"net"
+	"io/fs"
 	"net/url"
 	"regexp"
 	"slices"
@@ -135,7 +135,8 @@ type AgentSpec struct {
 
 var (
 	agentIDPattern      = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
-	binaryPattern       = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
+	binaryPattern       = regexp.MustCompile(`^[a-zA-Z0-9._][a-zA-Z0-9._-]{0,63}$`)
+	numericLabel        = regexp.MustCompile(`^([0-9]+|0x[0-9a-f]+)$`)
 	envVarPattern       = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	npmPackagePattern   = regexp.MustCompile(`^(@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*$`)
 	pyPackagePattern    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9._-]{0,126}[a-zA-Z0-9])?$`)
@@ -265,13 +266,21 @@ func All(custom []AgentSpec) []AgentSpec {
 func AllOAuthDomains(custom []AgentSpec) []string {
 	seen := map[string]bool{}
 	var domains []string
-	for _, spec := range All(custom) {
-		for _, host := range spec.Auth.OAuthDomains {
+	add := func(hosts []string) {
+		for _, host := range hosts {
 			h := strings.ToLower(strings.TrimSpace(host))
 			if h != "" && !seen[h] {
 				seen[h] = true
 				domains = append(domains, h)
 			}
+		}
+	}
+	for _, spec := range builtInCatalog {
+		add(spec.Auth.OAuthDomains)
+	}
+	for _, spec := range custom {
+		if !IsBuiltIn(spec.ID) {
+			add(spec.Auth.OAuthDomains)
 		}
 	}
 	return domains
@@ -320,7 +329,9 @@ func ValidateOAuthDomain(host string) error {
 	if len(h) > 253 || !domainPattern.MatchString(h) {
 		return errors.New("OAuth 域名格式无效: " + host)
 	}
-	if h == "localhost" || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") || net.ParseIP(h) != nil {
+	// Browsers also parse shortened and hexadecimal IPv4 hosts.
+	last := h[strings.LastIndexByte(h, '.')+1:]
+	if strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") || numericLabel.MatchString(last) {
 		return errors.New("OAuth 域名不能为本机地址、内网后缀或 IP: " + host)
 	}
 	return nil
@@ -425,11 +436,11 @@ func ValidateCustomSpec(in AgentSpec) (AgentSpec, error) {
 	if utf8.RuneCountInString(spec.Glyph) > 4 {
 		return spec, errors.New("图标标识最多 4 个字符")
 	}
-	if !binaryPattern.MatchString(spec.Binary) {
+	if spec.Binary == "." || spec.Binary == ".." || !binaryPattern.MatchString(spec.Binary) {
 		return spec, errors.New("可执行文件名无效（仅支持字母、数字、点、下划线、连字符）")
 	}
 	for _, fb := range spec.FallbackBinaries {
-		if !binaryPattern.MatchString(fb) {
+		if fb == "." || fb == ".." || !binaryPattern.MatchString(fb) {
 			return spec, errors.New("备用可执行文件名无效: " + fb)
 		}
 	}
@@ -471,6 +482,13 @@ func ValidateCustomSpec(in AgentSpec) (AgentSpec, error) {
 	}
 	if err := validateAuth(&spec.Auth); err != nil {
 		return spec, err
+	}
+	for _, shared := range spec.Isolation.SharedResources {
+		for _, file := range spec.Auth.CredentialFiles {
+			if strings.EqualFold(shared, file) || strings.HasPrefix(strings.ToLower(file), strings.ToLower(shared)+"/") {
+				return spec, errors.New("共享资源不能包含账号凭据: " + shared)
+			}
+		}
 	}
 	if spec.Terminal.ShiftEnterMode == "" {
 		spec.Terminal.ShiftEnterMode = "bracketed_newline"
@@ -542,7 +560,7 @@ func validateIsolation(iso *IsolationSpec) error {
 		}
 	}
 	for _, res := range iso.SharedResources {
-		if len(res) == 0 || len(res) > 128 || strings.HasPrefix(res, "/") || strings.Contains(res, "..") || strings.ContainsAny(res, "\\\x00\r\n") {
+		if res == "." || len(res) > 128 || !fs.ValidPath(res) || strings.Contains(res, "..") || strings.ContainsAny(res, "\\\x00\r\n") {
 			return errors.New("共享资源路径须为安全相对路径: " + res)
 		}
 		base := res
@@ -565,9 +583,11 @@ func validateAuth(auth *AuthSpec) error {
 			return errors.New("不支持的认证方式: " + m)
 		}
 	}
-	for _, arg := range append(slices.Clone(auth.LoginArgs), auth.DeviceLoginArgs...) {
-		if len(arg) == 0 || len(arg) > 128 || strings.ContainsAny(arg, "\x00\r\n") {
-			return errors.New("登录命令参数无效")
+	for _, args := range [][]string{auth.LoginArgs, auth.DeviceLoginArgs, auth.StatusArgs} {
+		for _, arg := range args {
+			if len(arg) == 0 || len(arg) > 128 || strings.ContainsAny(arg, "\x00\r\n") {
+				return errors.New("认证命令参数无效")
+			}
 		}
 	}
 	for _, host := range auth.OAuthDomains {
@@ -596,7 +616,7 @@ func validateAuth(auth *AuthSpec) error {
 		}
 	}
 	for _, f := range auth.CredentialFiles {
-		if len(f) == 0 || len(f) > 128 || strings.HasPrefix(f, "/") || strings.Contains(f, "..") || strings.ContainsAny(f, "\\\x00\r\n") {
+		if f == "." || len(f) > 128 || !fs.ValidPath(f) || strings.Contains(f, "..") || strings.ContainsAny(f, "\\\x00\r\n") {
 			return errors.New("凭据检测路径无效: " + f)
 		}
 	}
@@ -637,12 +657,12 @@ var builtInCatalog = []AgentSpec{
 			SharedResources:    []string{"CLAUDE.md", "AGENTS.md", "commands", "agents", "rules", "agent-memory", "skills"},
 		},
 		Auth: AuthSpec{
-			Methods:         []string{"oauth"},
-			LoginArgs:       []string{"auth", "login", "--claudeai"},
-			StatusArgs:      []string{"auth", "status"},
-			OAuthDomains:    []string{"claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com", "platform.anthropic.com"},
-			APIKeyEnvVars:   []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"},
-			BaseURLEnvVar:   "ANTHROPIC_BASE_URL",
+			Methods:       []string{"oauth"},
+			LoginArgs:     []string{"auth", "login", "--claudeai"},
+			StatusArgs:    []string{"auth", "status"},
+			OAuthDomains:  []string{"claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com", "platform.anthropic.com"},
+			APIKeyEnvVars: []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"},
+			BaseURLEnvVar: "ANTHROPIC_BASE_URL",
 			StripEnvOnOAuth: []string{
 				"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
 				"CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_GATEWAY",
@@ -742,11 +762,11 @@ var builtInCatalog = []AgentSpec{
 			SharedResources:    []string{"AGENTS.md", "skills", "rules"},
 		},
 		Auth: AuthSpec{
-			Methods:         []string{"oauth", "api_key"},
-			LoginArgs:       []string{},
-			OAuthDomains:    []string{"accounts.google.com", "oauth2.googleapis.com", "antigravity.google", "aistudio.google.com"},
-			APIKeyEnvVars:   []string{"GEMINI_API_KEY"},
-			BaseURLEnvVar:   "GOOGLE_GEMINI_BASE_URL",
+			Methods:       []string{"oauth", "api_key"},
+			LoginArgs:     []string{},
+			OAuthDomains:  []string{"accounts.google.com", "oauth2.googleapis.com", "antigravity.google", "aistudio.google.com"},
+			APIKeyEnvVars: []string{"GEMINI_API_KEY"},
+			BaseURLEnvVar: "GOOGLE_GEMINI_BASE_URL",
 			StripEnvOnOAuth: []string{
 				"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_ADC_AUTH",
 				"GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS",

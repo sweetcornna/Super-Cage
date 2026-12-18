@@ -6,9 +6,11 @@ import (
 	"archive/tar"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 const FileLimit int64 = 2 << 30
@@ -61,7 +63,7 @@ func Save(input io.Reader, name string) (path string, err error) {
 }
 
 func save(input io.Reader, name string, directory func() (string, error)) (path string, err error) {
-	if !validName(name) || strings.Contains(name, ":") {
+	if !validName(name) {
 		return "", errors.New("剪贴板文件名称无效")
 	}
 	root, err := directory()
@@ -92,7 +94,7 @@ func save(input io.Reader, name string, directory func() (string, error)) (path 
 }
 
 func validName(name string) bool {
-	return name != "" && len(name) <= 255 && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00") &&
+	return name != "" && len(name) <= 255 && utf8.ValidString(name) && name != "." && name != ".." && !strings.ContainsAny(name, "/\\:\x00") &&
 		!strings.ContainsFunc(name, func(r rune) bool { return r < 32 || r == 127 })
 }
 
@@ -110,46 +112,73 @@ func Write(output io.Writer, paths []string) error {
 			return errors.New("剪贴板文件名称无效或重复")
 		}
 		names[name] = true
-		parent := filepath.Dir(selected)
-		err := filepath.Walk(selected, func(path string, info os.FileInfo, err error) error {
-			if err != nil {
-				return errors.New("无法读取所选剪贴板文件")
-			}
-			if !(info.Mode().IsRegular() || info.IsDir()) || info.Size() > FileLimit {
-				return errors.New("剪贴板支持普通文件和文件夹，每个文件最多 2 GB")
-			}
-			relative, err := filepath.Rel(parent, path)
-			if err != nil {
-				return err
-			}
-			header, err := tar.FileInfoHeader(info, "")
-			if err != nil {
-				return err
-			}
-			header.Name = filepath.ToSlash(relative)
-			if err := writer.WriteHeader(header); err != nil {
-				return err
-			}
-			if !info.Mode().IsRegular() {
-				return nil
-			}
-			file, err := os.Open(path)
-			if err != nil {
-				return errors.New("无法读取所选剪贴板文件")
-			}
-			defer file.Close()
-			after, err := file.Stat()
-			if err != nil || !os.SameFile(info, after) || after.Size() != info.Size() {
-				return errors.New("文件已变化，请重新复制")
-			}
-			_, err = io.CopyN(writer, file, info.Size())
-			return err
-		})
+		parent, _ := filepath.Split(selected)
+		root, err := os.OpenRoot(parent)
+		if err != nil {
+			return errors.New("无法读取所选剪贴板文件")
+		}
+		err = writeEntry(writer, root, name, name)
+		root.Close()
 		if err != nil {
 			return err
 		}
 	}
 	return writer.Close()
+}
+
+// Pin each directory before enumerating it. A rename followed by a
+// symlink at the old path must not redirect reads of its children.
+func writeEntry(writer *tar.Writer, parent *os.Root, name, relative string) error {
+	if !validName(name) {
+		return errors.New("剪贴板文件名称无效")
+	}
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return errors.New("无法读取所选剪贴板文件")
+	}
+	if !(info.Mode().IsRegular() || info.IsDir()) || info.Size() > FileLimit {
+		return errors.New("剪贴板支持普通文件和文件夹，每个文件最多 2 GB")
+	}
+	header, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return err
+	}
+	header.Name = relative
+	if err := writer.WriteHeader(header); err != nil {
+		return err
+	}
+	if info.IsDir() {
+		dir, err := parent.OpenRoot(name)
+		if err != nil {
+			return errors.New("无法读取所选剪贴板文件夹")
+		}
+		defer dir.Close()
+		after, err := dir.Stat(".")
+		if err != nil || !os.SameFile(info, after) {
+			return errors.New("文件夹已变化，请重新复制")
+		}
+		children, err := fs.ReadDir(dir.FS(), ".")
+		if err != nil {
+			return err
+		}
+		for _, child := range children {
+			if err := writeEntry(writer, dir, child.Name(), relative+"/"+child.Name()); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	file, err := parent.OpenFile(name, os.O_RDONLY|nonblock, 0)
+	if err != nil {
+		return errors.New("无法读取所选剪贴板文件")
+	}
+	defer file.Close()
+	after, err := file.Stat()
+	if err != nil || !os.SameFile(info, after) || after.Size() != info.Size() {
+		return errors.New("文件已变化，请重新复制")
+	}
+	_, err = io.CopyN(writer, file, info.Size())
+	return err
 }
 
 func Read(input io.Reader) (paths []string, err error) {
@@ -166,6 +195,11 @@ func read(input io.Reader, directory func() (string, error)) (paths []string, er
 			_ = os.RemoveAll(root)
 		}
 	}()
+	directoryRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer directoryRoot.Close()
 	reader := tar.NewReader(input)
 	names := map[string]bool{}
 	for {
@@ -182,7 +216,7 @@ func read(input io.Reader, directory func() (string, error)) (paths []string, er
 			return nil, errors.New("剪贴板文件位置或大小无效")
 		}
 		for _, part := range parts {
-			if !validName(part) || strings.Contains(part, ":") {
+			if !validName(part) {
 				return nil, errors.New("剪贴板文件名称无效")
 			}
 		}
@@ -193,17 +227,17 @@ func read(input io.Reader, directory func() (string, error)) (paths []string, er
 				return nil, errors.New("剪贴板文件数量超过 100 个")
 			}
 		}
-		destination := filepath.Join(root, filepath.FromSlash(name))
-		if err = os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+		destination := filepath.FromSlash(name)
+		if err = directoryRoot.MkdirAll(filepath.Dir(destination), 0700); err != nil {
 			return nil, err
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if err = os.MkdirAll(destination, 0700); err != nil {
+			if err = directoryRoot.MkdirAll(destination, 0700); err != nil {
 				return nil, err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			file, createErr := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(header.Mode)&0700|0600)
+			file, createErr := directoryRoot.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, os.FileMode(header.Mode)&0700|0600)
 			if createErr != nil {
 				return nil, createErr
 			}

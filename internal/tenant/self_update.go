@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
@@ -131,13 +132,13 @@ type selfUpdater struct {
 	updater WorkspaceUpdater
 	commit  string
 
-	mu            sync.Mutex
-	checkedAt     time.Time
-	checkErr      string
-	latest        *serverReleaseCandidate
-	releases      []serverRelease
-	job           SelfUpdateJob
-	instanceType  string
+	mu           sync.Mutex
+	checkedAt    time.Time
+	checkErr     string
+	latest       *serverReleaseCandidate
+	releases     []serverRelease
+	job          SelfUpdateJob
+	instanceType string
 }
 
 type serverRelease struct {
@@ -288,13 +289,8 @@ func (s *Server) handleCheckSelfUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	_, err := s.selfUpdate.check(ctx, s.now())
-	status := s.selfUpdate.statusSnapshot()
-	if err != nil {
-		jsonReply(w, http.StatusOK, status)
-		return
-	}
-	jsonReply(w, http.StatusOK, status)
+	_, _ = s.selfUpdate.check(ctx, s.now())
+	jsonReply(w, http.StatusOK, s.selfUpdate.statusSnapshot())
 }
 
 func (s *Server) handleApplySelfUpdate(w http.ResponseWriter, r *http.Request) {
@@ -324,10 +320,19 @@ func (s *Server) handleApplySelfUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Register the worker while holding the same lock as Close, so it
+	// cannot start after shutdown has begun waiting for workers.
+	s.mu.Lock()
+	if s.context.Err() != nil || !s.live(session, s.now()) {
+		s.mu.Unlock()
+		unavailable(w)
+		return
+	}
 	u := s.selfUpdate
 	u.mu.Lock()
 	if u.job.Running {
 		u.mu.Unlock()
+		s.mu.Unlock()
 		problem(w, http.StatusConflict, "update_in_progress", "已有更新任务正在执行，请等待完成。")
 		return
 	}
@@ -346,6 +351,7 @@ func (s *Server) handleApplySelfUpdate(w http.ResponseWriter, r *http.Request) {
 	s.workers.Go(func() {
 		s.runSelfUpdateJob(targetVersion, input.Force)
 	})
+	s.mu.Unlock()
 	jsonReply(w, http.StatusAccepted, u.statusSnapshot())
 }
 
@@ -414,7 +420,7 @@ func (u *selfUpdater) allowedURL(parsed *url.URL, redirect bool) bool {
 	case "api.github.com":
 		return parsed.Path == "/repos/"+catalog.Repository+"/releases"
 	case "github.com":
-		return strings.HasPrefix(parsed.Path, "/"+catalog.Repository+"/releases/download/") && !strings.Contains(parsed.Path, "/../")
+		return strings.HasPrefix(parsed.Path, "/"+catalog.Repository+"/releases/download/") && path.Clean(parsed.Path) == parsed.Path && !strings.ContainsAny(parsed.Path, `\`) && parsed.RawPath == ""
 	case "release-assets.githubusercontent.com", "objects.githubusercontent.com":
 		return redirect
 	}
@@ -902,12 +908,12 @@ func (u *selfUpdater) downloadVerifiedArchive(ctx context.Context, asset catalog
 	var written int64
 	lastReport := time.Time{}
 	buf := make([]byte, 64<<10)
-	reader := io.LimitReader(resp.Body, maxBundleArchiveBytes+1)
+	reader := io.LimitReader(resp.Body, min(asset.Size, maxBundleArchiveBytes)+1)
 	for {
 		n, rerr := reader.Read(buf)
 		if n > 0 {
 			written += int64(n)
-			if written > maxBundleArchiveBytes {
+			if written > asset.Size || written > maxBundleArchiveBytes {
 				return errors.New("安装包超过允许大小上限")
 			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
@@ -926,7 +932,7 @@ func (u *selfUpdater) downloadVerifiedArchive(ctx context.Context, asset catalog
 			return fmt.Errorf("安装包传输中断：%w", rerr)
 		}
 	}
-	if asset.Size > 0 && written != asset.Size {
+	if written != asset.Size {
 		return fmt.Errorf("安装包大小不匹配（实际 %d 字节，预期 %d 字节）", written, asset.Size)
 	}
 	gotSHA := hex.EncodeToString(hasher.Sum(nil))
@@ -980,8 +986,11 @@ func extractServerBundle(archivePath, dstDir string) (*stagedBundle, error) {
 		if err != nil {
 			return nil, fmt.Errorf("读取归档条目失败：%w", err)
 		}
-		name := strings.TrimPrefix(path.Clean(strings.ReplaceAll(hdr.Name, "\\", "/")), "./")
-		if name == "." || name == "" || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "../") || strings.Contains(name, "/../") {
+		name := strings.TrimPrefix(hdr.Name, "./")
+		if hdr.Typeflag == tar.TypeDir {
+			name = strings.TrimSuffix(name, "/")
+		}
+		if name == "." || !fs.ValidPath(name) || strings.ContainsAny(name, `\:`) {
 			return nil, fmt.Errorf("归档包含非法路径：%q", hdr.Name)
 		}
 		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {

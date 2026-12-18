@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/url"
@@ -37,7 +38,9 @@ func TestKnownFailureIsReadableAndPreservesCause(t *testing.T) {
 		t.Fatal("specific application message was replaced")
 	}
 	localized := &fs.PathError{Op: "open", Path: "/Users/测试用户/private-secret", Err: fs.ErrPermission}
-	if message := Display("保存配置", localized, "请检查写入权限。").Error(); !strings.Contains(message, "拒绝访问") || strings.Contains(message, "private-secret") {
-		t.Fatalf("localized system error bypassed safe explanation: %s", message)
+	for _, cause := range []error{localized, fmt.Errorf("操作失败: %w", localized)} {
+		if message := Display("保存配置", cause, "请检查写入权限。").Error(); !strings.Contains(message, "拒绝访问") || strings.Contains(message, "private-secret") {
+			t.Fatalf("localized system error bypassed safe explanation: %s", message)
+		}
 	}
 }

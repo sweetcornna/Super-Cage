@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sylvinus/agent-vm/internal/appupdate/catalog"
 )
 
 func buildFakeLinuxELF(arch string, payload string) []byte {
@@ -95,6 +97,7 @@ func (f *fakeWorkspaceUpdater) UpdateWorkspace(_ context.Context, id, _ string, 
 
 func TestSelfUpdateConfigValidationAndAuthorization(t *testing.T) {
 	base := newFixture(t, false)
+	base.login("register", "alice")
 	base.server.Close()
 
 	// Enabled without admin username must be rejected.
@@ -117,15 +120,16 @@ func TestSelfUpdateConfigValidationAndAuthorization(t *testing.T) {
 	gwPath := writeTestFile(t, filepath.Join(t.TempDir(), "cage-tenant"), "old-gateway", 0o755)
 	base.config.SelfUpdate = SelfUpdateConfig{
 		Enabled:        true,
-		Admins:         []string{"alice"},
+		Admins:         []string{"alice", "reserved"},
 		GatewayPath:    gwPath,
 		UIDir:          uiDir,
 		TargetArch:     "amd64",
 		CurrentVersion: "0.1.19",
 	}
 	base.openServer()
-	alice, _ := base.login("register", "alice")
+	alice, _ := base.login("login", "alice")
 	bob, _ := base.login("register", "bob")
+	wantStatus(t, base.request("POST", portalOrigin, "/api/tenant/register", `{"username":" RESERVED ","password":"long-password-123"}`, nil), http.StatusConflict, "username_taken")
 
 	// Session exposes self_update only for admin.
 	aliceSession := base.request("GET", portalOrigin, "/api/tenant/session", "", alice)
@@ -198,6 +202,7 @@ func TestSelfUpdateEndToEndCheckApplyAndVerify(t *testing.T) {
 	defer releaseServer.Close()
 
 	base := newFixture(t, false)
+	base.login("register", "alice")
 	base.server.Close()
 
 	uiDir := t.TempDir()
@@ -233,7 +238,7 @@ func TestSelfUpdateEndToEndCheckApplyAndVerify(t *testing.T) {
 		OnRestart: func(path string) { restarted <- path },
 	}
 	base.openServer()
-	alice, _ := base.login("register", "alice")
+	alice, _ := base.login("login", "alice")
 	vmA := base.create(alice, "dev-vm")
 
 	// Check update.
@@ -304,6 +309,7 @@ func TestSelfUpdateRejectsTamperedSHA256AndLeavesLiveFilesUntouched(t *testing.T
 	defer srv.Close()
 
 	base := newFixture(t, false)
+	base.login("register", "alice")
 	base.server.Close()
 	uiDir := t.TempDir()
 	for _, f := range []string{"index.html", "app.mjs", "styles.css"} {
@@ -324,7 +330,15 @@ func TestSelfUpdateRejectsTamperedSHA256AndLeavesLiveFilesUntouched(t *testing.T
 		WorkspaceUpdater: wsUpdater,
 	}
 	base.openServer()
-	alice, _ := base.login("register", "alice")
+	short := catalog.Asset{URL: srv.URL + "/dl/bundle", Size: 1}
+	dst := filepath.Join(t.TempDir(), "short")
+	if err := base.server.selfUpdate.downloadVerifiedArchive(t.Context(), short, badSHA, dst, nil); err == nil {
+		t.Fatal("oversize archive accepted")
+	}
+	if st, err := os.Stat(dst); err != nil || st.Size() > short.Size {
+		t.Fatalf("download exceeded declared size: %v %v", st, err)
+	}
+	alice, _ := base.login("login", "alice")
 	wantStatus(t, base.request("POST", portalOrigin, "/api/tenant/update/apply", "{}", alice), http.StatusAccepted, "")
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -370,6 +384,7 @@ func TestSelfUpdateAbortsGatewaySwapWhenWorkspaceFails(t *testing.T) {
 	defer srv.Close()
 
 	base := newFixture(t, false)
+	base.login("register", "alice")
 	base.server.Close()
 	uiDir := t.TempDir()
 	for _, f := range []string{"index.html", "app.mjs", "styles.css"} {
@@ -391,7 +406,7 @@ func TestSelfUpdateAbortsGatewaySwapWhenWorkspaceFails(t *testing.T) {
 		VerifyStaged:     func(context.Context, string, string) error { return nil },
 	}
 	base.openServer()
-	alice, _ := base.login("register", "alice")
+	alice, _ := base.login("login", "alice")
 	vmA := base.create(alice, "prod-vm")
 	wsUpdater.failID = vmA.ID
 
@@ -459,6 +474,15 @@ func TestExtractServerBundleRejectsTraversalAndWrongArch(t *testing.T) {
 		t.Fatal("accepted path traversal in tarball")
 	}
 
+	for _, name := range []string{"root/../file", "..", "dir/./alias", `root\..\file`} {
+		bad, _ := buildTestServerBundle(t, "0.1.20", "amd64", map[string]string{name: "unused"})
+		if err := os.WriteFile(badPath, bad, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := extractServerBundle(badPath, t.TempDir()); err == nil {
+			t.Fatalf("accepted %q", name)
+		}
+	}
 	arm64Tar, _ := buildTestServerBundle(t, "0.1.20", "arm64", nil)
 	armPath := filepath.Join(t.TempDir(), "arm.tar.gz")
 	if err := os.WriteFile(armPath, arm64Tar, 0o600); err != nil {

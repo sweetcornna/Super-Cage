@@ -1568,6 +1568,11 @@ func TestTenantBrowserVirtualMachineControls(t *testing.T) {
 	request.AddCookie(cookie)
 	wantStatus(t, fixture.serve(request), 403, "origin_refused")
 	request.Header.Set("Origin", vmOrigin(first.ID))
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	request.Header.Add("Sec-Fetch-Site", "cross-site")
+	if ownSource(request, vmOrigin(first.ID), true) {
+		t.Fatal("ambiguous fetch metadata accepted")
+	}
 	request.Header.Set("Sec-Fetch-Site", "cross-site")
 	wantStatus(t, fixture.serve(request), 403, "origin_refused")
 

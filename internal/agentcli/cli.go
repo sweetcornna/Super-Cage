@@ -82,6 +82,9 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 		}
 		operand, args = args[0], args[1:]
 	}
+	if command == "job" && !validJobID(operand) {
+		return bad("Expected a 12-character job id.")
+	}
 	requestPath := ""
 	if command == "request" {
 		if len(args) == 0 {
@@ -320,32 +323,29 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 			return finish(nil, err)
 		}
 
-		var job workbench.Job
-		_ = json.Unmarshal(data, &job)
-		var shape map[string]json.RawMessage
-		_ = json.Unmarshal(data, &shape)
-		if _, isJob := shape["running"]; job.ID == "" || !isJob {
-			var native struct {
-				Status string `json:"status"`
-				Error  string `json:"error"`
-			}
-			_ = json.Unmarshal(data, &native)
-			if native.Status == "pending" || native.Status == "running" {
+		var job operationResult
+		decodeErr := json.Unmarshal(data, &job)
+		if command == "job" && (decodeErr != nil || !job.matches(operand)) {
+			return finish(nil, missingJob())
+		}
+		if job.Running == nil || job.ID == "" {
+			if job.Status == "pending" || job.Status == "running" {
 				reply.Status = "accepted"
 			}
-			if native.Status == "failed" {
-				return finish(data, &workbench.AgentError{Code: "native_failed", Message: native.Error, NextAction: "status"})
+			if job.Status == "failed" {
+				return finish(data, &workbench.AgentError{Code: "native_failed", Message: job.Error, NextAction: "status"})
 			}
 			return finish(data, nil)
 		}
-		if *wait > 0 && job.Running {
-			data, err = agentWaitTarget(ctx, path, workbench.AgentTarget{Scope: *scope, Connection: *connection}, job.ID, *wait)
+		if decodeErr != nil || !validJobID(job.ID) {
+			return finish(nil, missingJob())
+		}
+		if *wait > 0 && *job.Running {
+			data, job, err = agentWaitTarget(ctx, path, workbench.AgentTarget{Scope: *scope, Connection: *connection}, job.ID, *wait)
 			if err != nil {
 				return finish(data, err)
 			}
-			_ = json.Unmarshal(data, &job)
-		}
-		if job.Running {
+		} else if *job.Running {
 			reply.Status = "accepted"
 			return finish(data, nil)
 		}
@@ -361,11 +361,35 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 	}
 }
 
-func agentWait(parent context.Context, path, id string, duration time.Duration) (json.RawMessage, error) {
-	return agentWaitTarget(parent, path, workbench.AgentTarget{}, id, duration)
+// Decode only fields used by the CLI, including the presence of running.
+// Some operations return a native action or ordinary data instead of a job.
+type operationResult struct {
+	ID       string `json:"id"`
+	Running  *bool  `json:"running"`
+	Canceled bool   `json:"canceled"`
+	Error    string `json:"error"`
+	Status   string `json:"status"`
 }
 
-func agentWaitTarget(parent context.Context, path string, target workbench.AgentTarget, id string, duration time.Duration) (json.RawMessage, error) {
+func validJobID(id string) bool {
+	return len(id) == 12 && strings.Trim(id, "0123456789abcdef") == ""
+}
+
+func (r operationResult) matches(id string) bool { return r.ID == id && r.Running != nil }
+
+func missingJob() error {
+	return &workbench.AgentError{Code: "job_not_found", Message: "Original job state is unavailable. Inspect status before retrying.", NextAction: "status"}
+}
+
+func agentWait(parent context.Context, path, id string, duration time.Duration) (json.RawMessage, error) {
+	data, _, err := agentWaitTarget(parent, path, workbench.AgentTarget{}, id, duration)
+	return data, err
+}
+
+func agentWaitTarget(parent context.Context, path string, target workbench.AgentTarget, id string, duration time.Duration) (json.RawMessage, operationResult, error) {
+	if !validJobID(id) {
+		return nil, operationResult{}, missingJob()
+	}
 	ctx, cancel := context.WithTimeout(parent, duration)
 	defer cancel()
 	tick := time.NewTicker(500 * time.Millisecond)
@@ -374,7 +398,7 @@ func agentWaitTarget(parent context.Context, path string, target workbench.Agent
 	for {
 		select {
 		case <-ctx.Done():
-			return latest, &workbench.AgentError{Code: "wait_timeout", Message: "Waiting ended; the job may still be running. Query the same job id.", NextAction: "job " + id, Retryable: true}
+			return latest, operationResult{}, &workbench.AgentError{Code: "wait_timeout", Message: "Waiting ended; the job may still be running. Query the same job id.", NextAction: "job " + id, Retryable: true}
 		case <-tick.C:
 			response, err := workbench.AgentRequest(ctx, path, target, "GET", "/api/agent/jobs/"+id, nil, "", "")
 			data := response.Data
@@ -382,15 +406,15 @@ func agentWaitTarget(parent context.Context, path string, target workbench.Agent
 				continue
 			}
 			if err != nil {
-				return latest, err
+				return latest, operationResult{}, err
+			}
+			var job operationResult
+			if json.Unmarshal(data, &job) != nil || !job.matches(id) {
+				return latest, operationResult{}, missingJob()
 			}
 			latest = data
-			var job workbench.Job
-			if json.Unmarshal(data, &job) != nil || job.ID != id {
-				return data, &workbench.AgentError{Code: "job_not_found", Message: "Original job state is unavailable. Inspect status before retrying.", NextAction: "status"}
-			}
-			if !job.Running {
-				return data, nil
+			if !*job.Running {
+				return data, job, nil
 			}
 		}
 	}

@@ -3,8 +3,11 @@ package localorca
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestClientEnvironmentListAddRemoveAndPortScan(t *testing.T) {
@@ -58,5 +61,17 @@ func TestClientEnvironmentListAddRemoveAndPortScan(t *testing.T) {
 	}
 	if len(seen) < 5 {
 		t.Fatalf("expected >=5 CLI invocations, got %d", len(seen))
+	}
+}
+
+func TestCLIErrorPreservesUTF8(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires /bin/sh")
+	}
+	c := NewClient(Installation{Installed: true, CLIPath: "/bin/sh"})
+	first := strings.Repeat("x", 239)
+	_, err := c.execCLI(t.Context(), 5*time.Second, "-c", `printf '%s' "$1" >&2; exit 1`, "sh", first+"错")
+	if err == nil || !strings.HasSuffix(err.Error(), first) {
+		t.Fatalf("truncated: %v", err)
 	}
 }

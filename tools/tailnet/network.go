@@ -6,12 +6,63 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
 
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
+
+// peerIP runs under n.mu. A dial needs current peer membership, but not
+// the UI snapshot (which also reads credentials and updates SSH files).
+func (n *node) peerIP(ctx context.Context, host string) (string, error) {
+	if n.server == nil {
+		return "", errors.New("请先连接 Tailscale")
+	}
+	status, err := n.client.Status(ctx)
+	if err != nil {
+		return "", err
+	}
+	if status.BackendState != "Running" {
+		return "", errors.New("请先连接 Tailscale")
+	}
+	if ip := findPeer(status, host); ip.IsValid() {
+		return ip.String(), nil
+	}
+	return "", errors.New("设备未出现在当前 Tailscale 网络中")
+}
+
+// Select the same online-first, name-ordered match as the UI without
+// copying and sorting its entire peer list on each dial.
+func findPeer(status *ipnstate.Status, host string) netip.Addr {
+	host = strings.TrimSuffix(host, ".")
+	literal, _ := netip.ParseAddr(host)
+	var best netip.Addr
+	var bestName string
+	var online bool
+	for _, p := range status.Peer {
+		name, ip := peerEndpoint(p)
+		if !ip.IsValid() {
+			continue
+		}
+		if literal.IsValid() {
+			if ip == literal {
+				return ip
+			}
+			continue
+		}
+		short, _, _ := strings.Cut(name, ".")
+		if host == "" || (!strings.EqualFold(host, name) && !strings.EqualFold(host, short)) {
+			continue
+		}
+		if !best.IsValid() || p.Online && !online || p.Online == online && name < bestName {
+			best, bestName, online = ip, name, p.Online
+		}
+	}
+	return best
+}
 
 // dialPeer is deliberately limited to visible tailnet peers. In particular the
 // proxy never falls back to a guest/host socket for public, loopback or LAN IPs.
@@ -24,25 +75,18 @@ func (n *node) dialPeerOn(ctx context.Context, host, port string, expected *tsne
 	if err != nil || number < 1 || number > 65535 {
 		return nil, errors.New("invalid tailnet port")
 	}
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	n.mu.Lock()
-	out, err := n.snapshot(ctx)
 	ts := n.server
-	target := ""
-	if err == nil && ts != nil && (expected == nil || expected == ts) && out.Backend == "Running" {
-		for _, p := range out.Peers {
-			name := strings.ToLower(p.Name)
-			short, _, _ := strings.Cut(name, ".")
-			if host == p.IP || host == name || host == short {
-				target = net.JoinHostPort(p.IP, port)
-				break
-			}
-		}
+	if expected != nil && expected != ts {
+		n.mu.Unlock()
+		return nil, errors.New("tailnet disconnected")
 	}
+	ip, err := n.peerIP(ctx, host)
 	n.mu.Unlock()
-	if target == "" {
-		return nil, errors.New("unknown tailnet device or disconnected")
+	if err != nil {
+		return nil, err
 	}
+	target := net.JoinHostPort(ip, port)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	remote, err := ts.Dial(ctx, "tcp", target)
@@ -101,8 +145,10 @@ func relayConnection(local net.Conn, remote net.Conn, input io.Reader) {
 }
 
 func stripProxyHeaders(h http.Header) {
-	for _, name := range strings.Split(h.Get("Connection"), ",") {
-		h.Del(strings.TrimSpace(name))
+	for _, line := range h.Values("Connection") {
+		for name := range strings.SplitSeq(line, ",") {
+			h.Del(strings.TrimSpace(name))
+		}
 	}
 	for _, name := range []string{"Connection", "Proxy-Connection", "Proxy-Authorization", "Proxy-Authenticate", "Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade"} {
 		h.Del(name)
@@ -132,7 +178,7 @@ func (n *node) proxyHTTP(w http.ResponseWriter, r *http.Request) {
 	defer transport.CloseIdleConnections()
 	request := r.Clone(r.Context())
 	request.RequestURI = ""
-	request.Header = r.Header.Clone()
+	request.Trailer = nil
 	stripProxyHeaders(request.Header)
 	response, err := transport.RoundTrip(request)
 	if err != nil {

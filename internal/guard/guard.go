@@ -245,6 +245,7 @@ const (
 	kindInside
 	// The path is a folder with too many entries to look for a guarded file in.
 	kindTooBig
+	kindUnreadable
 )
 
 // match is the guarded path that rel is or is in, or with entry, that rel is a folder
@@ -295,18 +296,30 @@ func equal(a, b []string) bool {
 // has one within maxScan entries; a folder with more is a hit of its own, as
 // it may hold one. Nothing outside root is looked at.
 func (g *Guard) holds(root, rel string) (hit, bool) {
+	unreadable := func() hit { return hit{"an unreadable folder", kindUnreadable, "u:" + strings.Join(foldAll(rel), "/")} }
 	r, err := os.OpenRoot(root)
 	if err != nil {
-		return hit{}, false
+		return unreadable(), true
 	}
 	defer r.Close()
-	if fi, err := r.Lstat(rel); err != nil || !fi.IsDir() {
+	fi, err := r.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return hit{}, false
+		}
+		return unreadable(), true
+	}
+	if !fi.IsDir() {
 		return hit{}, false
 	}
 	var found hit
 	seen := 0
 	_ = fs.WalkDir(r.FS(), rel, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || p == rel {
+		if err != nil {
+			found = unreadable()
+			return fs.SkipAll
+		}
+		if p == rel {
 			return nil
 		}
 		if seen++; seen > maxScan {
@@ -346,7 +359,7 @@ func (g *Guard) Allow(root, rel string, entry bool) bool {
 	}
 
 	why := g.Paths[h.rule]
-	if h.kind == kindTooBig {
+	if h.kind == kindTooBig || h.kind == kindUnreadable {
 		why = "It may hold a file agent-vm guards."
 	} else if why == "" {
 		why = "You asked agent-vm to guard it (~/.agent-vm/" + FileName + ")."
@@ -424,6 +437,8 @@ func question(root, rel string, h hit, why string) string {
 		what = "create, move or remove a folder that holds " + h.rule
 	case kindInside:
 		what = "move or remove a folder that holds " + h.rule
+	case kindUnreadable:
+		what = "move or remove a folder that could not be checked for guarded files"
 	case kindTooBig:
 		what = "move or remove " + h.rule + " (too many to check for guarded files)"
 	}

@@ -116,8 +116,15 @@ func (e *app) envVerb(verb string, f envFile, args []string) int {
 				value = string(b)
 			}
 		} else {
-			b, _ := io.ReadAll(e.io.Stdin)
-			value = strings.TrimSuffix(string(b), "\n")
+			b, err := io.ReadAll(e.io.Stdin)
+			if err != nil {
+				fmt.Fprintf(stderr, "Error: could not read value for %s from stdin.\n", key)
+				return 1
+			}
+			value = string(b)
+			if rest, ok := strings.CutSuffix(value, "\n"); ok {
+				value = strings.TrimSuffix(rest, "\r")
+			}
 		}
 		if len(args) < 3 && value == "" {
 			fmt.Fprintf(stderr, "Error: 'agent-vm %s set %s' needs a VALUE, as an argument or on stdin.\n", verb, key)

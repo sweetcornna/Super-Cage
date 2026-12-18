@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -27,6 +28,7 @@ type Stream struct {
 	reported             time.Time
 	batch                []Event
 	batchBytes           int
+	err                  error
 }
 
 func (s *Store) Stream(source, level string) *Stream {
@@ -49,7 +51,9 @@ func NewStreamWithConsumer(store *Store, source, level string, sink func(string)
 // grow while a slow disk is being drained.
 func (s *Stream) flush() {
 	if s.store != nil {
-		_ = s.store.appendEvents(s.batch)
+		if err := s.store.appendEvents(s.batch); s.err == nil {
+			s.err = err
+		}
 	}
 	s.batch = nil
 	s.batchBytes = 0
@@ -87,27 +91,38 @@ func (s *Stream) output(level, line string) {
 		return
 	}
 	s.summary()
+	if level == "" {
+		level = s.outputLevel(line)
+	}
 	s.last = line
 	s.lastLevel = level
 	s.reported = time.Now()
 	s.record(level, line)
 }
-func (s *Stream) emit() {
-	line := string(s.line)
-	if bytes.Contains(s.line, []byte("-----BEGIN ")) {
-		s.privateKey = true
+
+const beginMarker = "-----BEGIN "
+
+// Even discarded lines may start a private key spanning subsequent lines.
+func (s *Stream) keyMaterial() bool {
+	begin := bytes.LastIndex(s.line, []byte(beginMarker))
+	if begin < 0 && !s.privateKey {
+		return false
 	}
-	if s.privateKey {
-		if bytes.Contains(s.line, []byte("-----END ")) {
-			s.privateKey = false
-		}
-	} else if !s.dropping && len(s.line) > 0 {
-		s.output(s.outputLevel(line), line)
+	end := bytes.LastIndex(s.line, []byte("-----END "))
+	if begin >= 0 || end >= 0 {
+		s.privateKey = begin > end
+	}
+	return true
+}
+
+func (s *Stream) emit() {
+	if !s.keyMaterial() && !s.dropping && len(s.line) > 0 {
+		s.output("", string(s.line))
 	}
 	if s.dropping {
 		s.output("warn", "[oversized output line omitted]")
 	}
-	s.line = nil
+	s.line = s.line[:0]
 	s.dropping = false
 }
 
@@ -124,7 +139,9 @@ func (s *Stream) outputLevel(line string) string {
 	var entry struct {
 		Level string `json:"level"`
 	}
-	_ = json.Unmarshal([]byte(line), &entry)
+	if strings.HasPrefix(strings.TrimSpace(line), "{") {
+		_ = json.Unmarshal([]byte(line), &entry)
+	}
 	if entry.Level == "" {
 		if match := logfmtLevel.FindStringSubmatch(line); len(match) == 2 {
 			entry.Level = match[1]
@@ -151,13 +168,13 @@ func (s *Stream) Write(p []byte) (int, error) {
 			s.emit()
 			continue
 		}
-		if s.dropping {
-			continue
-		}
 		if len(s.line) >= MaxMessage {
-			s.line = nil
+			s.keyMaterial()
+			// Keep the overlap for a marker crossing this chunk boundary.
+			overlap := len(beginMarker) - 1
+			copy(s.line, s.line[len(s.line)-overlap:])
+			s.line = s.line[:overlap]
 			s.dropping = true
-			continue
 		}
 		s.line = append(s.line, b)
 	}
@@ -170,12 +187,12 @@ func (s *Stream) Close() error {
 	s.emit()
 	s.summary()
 	s.flush()
+	s.line = nil
 	s.last = ""
-	return nil
+	return s.err
 }
 func (s *Store) Capture(source, level string, r io.Reader) error {
 	w := s.Stream(source, level)
 	_, err := io.Copy(w, r)
-	_ = w.Close()
-	return err
+	return errors.Join(err, w.Close())
 }

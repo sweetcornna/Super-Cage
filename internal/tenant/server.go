@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sylvinus/agent-vm/internal/webfront"
 )
 
 type Runtime interface {
@@ -184,7 +186,7 @@ func (s *Server) maintain() {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	baseHeaders(w.Header())
-	if r.URL.IsAbs() || r.URL.Host != "" || !validPath(r.URL) || r.Method == http.MethodConnect {
+	if r.URL.IsAbs() || r.URL.Host != "" || !webfront.ValidPath(r.URL) || r.Method == http.MethodConnect {
 		problem(w, http.StatusBadRequest, "invalid_input", "Invalid request target.")
 		return
 	}
@@ -253,6 +255,9 @@ func safeMethod(method string) bool { return method == http.MethodGet || method 
 
 func ownSource(r *http.Request, origin string, requireOrigin bool) bool {
 	if (requireOrigin || len(r.Header.Values("Origin")) != 0) && !exactHeader(r.Header, "Origin", origin) {
+		return false
+	}
+	if len(r.Header.Values("Sec-Fetch-Site")) > 1 {
 		return false
 	}
 	switch r.Header.Get("Sec-Fetch-Site") {

@@ -934,3 +934,38 @@ func TestStartPolicyFiles(t *testing.T) {
 		t.Errorf("doctor, open: %s", se.stdout.String())
 	}
 }
+
+func TestBindFilesUsesCurrentVMPlan(t *testing.T) {
+	se := newStartEnv(t)
+	se.base()
+	source, private, victim := se.home+"/share", se.home+"/private", se.home+"/untouched"
+	se.privateStorage = []string{private}
+	for file, data := range map[string]string{source: "shared", private: "secret", victim: "original", se.state.Path("volumes"): source + ":/mnt/share\n" + private + ":/mnt/private\n"} {
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if se.run("run", "true") != 0 {
+		t.Fatal(se.out())
+	}
+	name := vmname.Name(se.proj)
+	marker := se.state.Marker(state.FileMountsOf, name)
+	record, err := os.ReadFile(marker)
+	if err != nil || !strings.Contains(string(record), source) || strings.Contains(string(record), private) {
+		t.Fatalf("plan %q: %v", record, err)
+	}
+	bad := private + "|" + victim + "|/tmp/other|/mnt/private\n"
+	if err := os.WriteFile(marker, append(record, bad...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	se.g.ran = nil
+	if se.run("run", "true") != 0 {
+		t.Fatal(se.out())
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "original" {
+		t.Fatal("wrote to destination from marker")
+	}
+	if ran := fmt.Sprint(se.g.ran); !strings.Contains(ran, "|/mnt/share") || strings.Contains(ran, "/mnt/private") {
+		t.Fatalf("unexpected binds %s", ran)
+	}
+}

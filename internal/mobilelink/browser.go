@@ -73,8 +73,9 @@ func (b *Browser) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")
-	if r.Host != b.origin.Host || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != b.origin.String()) ||
-		(r.Method != http.MethodGet && r.Header.Get("Origin") != b.origin.String()) || r.URL.RawPath != "" {
+	origins := r.Header.Values("Origin")
+	if r.Host != b.origin.Host || r.URL.RawPath != "" ||
+		(len(origins) != 0 || r.Method != http.MethodGet) && (len(origins) != 1 || origins[0] != b.origin.String()) {
 		http.Error(w, "origin refused", http.StatusForbidden)
 		return
 	}

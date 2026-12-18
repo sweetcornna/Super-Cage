@@ -4,8 +4,17 @@ import (
 	"archive/tar"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
+	"strings"
 )
+
+func validArchiveName(name string, dir bool) bool {
+	if dir {
+		name = strings.TrimSuffix(name, "/")
+	}
+	return name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\:\x00")
+}
 
 // SanitizeArchive cleans each clipboard file, including files in directories.
 // Rebuilding headers also drops PAX/xattr records, owner names and timestamps.
@@ -21,6 +30,9 @@ func SanitizeArchive(dst io.Writer, src io.Reader, options ...Options) error {
 		}
 		if err != nil {
 			return err
+		}
+		if !validArchiveName(h.Name, h.Typeflag == tar.TypeDir) {
+			return ErrMalformed
 		}
 		if h.Size < 0 || h.Size > MaxBytes || total > (200<<30)-h.Size {
 			return ErrUnsupported

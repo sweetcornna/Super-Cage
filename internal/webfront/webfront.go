@@ -2,11 +2,6 @@
 // that serves a guest web app on a separate loopback origin: path and
 // header allow-lists, WebSocket upgrade checks, single-use tickets and
 // Content-Security-Policy parsing and merging.
-//
-// The path and header helpers are copies of internal/tenant/proxy.go
-// (validPath, selectHeaders, the upgrade checks). They are copied, not
-// moved: the tenant gateway keeps its own and is not touched by phase 2 of
-// Claude Science. Keep the two in step when either changes.
 package webfront
 
 import (
@@ -20,18 +15,21 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // ValidPath accepts only clean absolute paths without backslashes, encoded
-// slashes or control characters (copy of tenant validPath).
+// slashes or control characters.
 func ValidPath(target *url.URL) bool {
 	value := target.Path
-	escaped := strings.ToLower(target.EscapedPath())
-	return strings.HasPrefix(value, "/") && (path.Clean(value) == value || (value != "//" && path.Clean(value)+"/" == value)) &&
-		!strings.Contains(value, `\`) && !strings.Contains(escaped, "%2f") && strings.IndexFunc(value, unicode.IsControl) < 0
+	escaped := target.EscapedPath()
+	clean := path.Clean(value)
+	return strings.HasPrefix(value, "/") && (clean == value || (value != "//" && clean+"/" == value)) &&
+		!strings.Contains(value, `\`) && !strings.Contains(escaped, "%2f") && !strings.Contains(escaped, "%2F") && strings.IndexFunc(value, unicode.IsControl) < 0
 }
 
-// SelectHeaders copies only the named headers (copy of tenant selectHeaders).
+// SelectHeaders copies only the named headers.
 func SelectHeaders(src http.Header, names ...string) http.Header {
 	result := make(http.Header)
 	for _, name := range names {
@@ -45,15 +43,19 @@ func SelectHeaders(src http.Header, names ...string) http.Header {
 // IsUpgrade reports whether the request asks for any protocol upgrade.
 func IsUpgrade(r *http.Request) bool { return len(r.Header.Values("Upgrade")) != 0 }
 
-// ValidWebSocketUpgrade is the tenant gateway's rule: GET with exactly one
-// Upgrade header, and that header is websocket.
+func websocketHeaders(h http.Header) bool {
+	return len(h.Values("Upgrade")) == 1 && strings.EqualFold(h.Get("Upgrade"), "websocket") &&
+		httpguts.HeaderValuesContainsToken(h.Values("Connection"), "upgrade")
+}
+
+// ValidWebSocketUpgrade requires a GET with a single WebSocket upgrade.
 func ValidWebSocketUpgrade(r *http.Request) bool {
-	return r.Method == http.MethodGet && len(r.Header.Values("Upgrade")) == 1 && strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+	return r.Method == http.MethodGet && websocketHeaders(r.Header)
 }
 
 // ValidSwitchingResponse checks a 101 answer to a WebSocket request.
 func ValidSwitchingResponse(request *http.Request, response *http.Response) bool {
-	return strings.EqualFold(request.Header.Get("Upgrade"), "websocket") && strings.EqualFold(response.Header.Get("Upgrade"), "websocket")
+	return response.StatusCode == http.StatusSwitchingProtocols && ValidWebSocketUpgrade(request) && websocketHeaders(response.Header)
 }
 
 // Secret returns n random bytes as hex.
@@ -76,8 +78,8 @@ func Equal(a, b string) bool {
 // then see only the impostor.
 func CookieMatches(r *http.Request, name, want string) bool {
 	matched := false
-	for _, c := range r.Cookies() {
-		if c.Name == name && Equal(c.Value, want) {
+	for _, c := range r.CookiesNamed(name) {
+		if Equal(c.Value, want) {
 			matched = true
 		}
 	}
@@ -87,10 +89,8 @@ func CookieMatches(r *http.Request, name, want string) bool {
 // CookieValues returns every value sent under name.
 func CookieValues(r *http.Request, name string) []string {
 	var values []string
-	for _, c := range r.Cookies() {
-		if c.Name == name {
-			values = append(values, c.Value)
-		}
+	for _, c := range r.CookiesNamed(name) {
+		values = append(values, c.Value)
 	}
 	return values
 }
@@ -118,24 +118,24 @@ func NewTickets[T any](life time.Duration, limit int, now func() time.Time) *Tic
 	return &Tickets[T]{life: life, limit: limit, now: now, entries: make(map[string]ticket[T])}
 }
 
-// Issue returns a new 64-hex ticket for value.
+// Issue returns a new 64-hex ticket, or an empty string if capacity is zero.
 func (t *Tickets[T]) Issue(value T) string {
+	if t.limit <= 0 {
+		return ""
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
+	var oldest string
+	var at time.Time
 	for key, entry := range t.entries {
 		if !now.Before(entry.expires) {
 			delete(t.entries, key)
+		} else if len(t.entries) >= t.limit && (oldest == "" || entry.expires.Before(at)) {
+			oldest, at = key, entry.expires
 		}
 	}
-	for len(t.entries) >= t.limit {
-		var oldest string
-		var at time.Time
-		for key, entry := range t.entries {
-			if oldest == "" || entry.expires.Before(at) {
-				oldest, at = key, entry.expires
-			}
-		}
+	if len(t.entries) >= t.limit {
 		delete(t.entries, oldest)
 	}
 	token := Secret(32)

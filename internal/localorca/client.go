@@ -105,7 +105,7 @@ func (c *Client) execCLI(ctx context.Context, timeout time.Duration, args ...str
 			msg = strings.TrimSpace(stdout.String())
 		}
 		if len(msg) > 240 {
-			msg = msg[:240]
+			msg = strings.ToValidUTF8(msg[:240], "")
 		}
 		if msg != "" {
 			return stdout.Bytes(), fmt.Errorf("orca CLI 执行失败: %s", msg)

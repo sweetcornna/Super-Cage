@@ -79,7 +79,7 @@ func TestToolActivityFollowsSubagentsAndBackgroundTasks(t *testing.T) {
 	tools = feed(t, tools, "assistant", `{"message":{"content":[{"type":"tool_use","id":"stop","name":"TaskStop","input":{"task_id":"a0123456789abcdef"}}]}}`)
 	tools = feed(t, tools, "user", `{"message":{"content":[{"type":"tool_result","tool_use_id":"stop","content":""}]},"tool_use_result":{"task_id":"a0123456789abcdef","task_type":"local_agent"}}`)
 	for id, want := range map[string]string{"fg-agent": "completed", "bg-shell": "completed", "repl-shell": "failed", "bg-agent": "stopped"} {
-		if got := state(id); got.State != want || got.EndedAt != 1795000012 {
+		if got := state(id); got.State != want || got.Now != nil || got.EndedAt != 1795000012 {
 			t.Fatalf("%s ended as %+v, want %s", id, got, want)
 		}
 	}
@@ -114,5 +114,16 @@ func TestReadResultCountsSubagentCalls(t *testing.T) {
 	}
 	if len(last) != 1 || last[0].Calls != 1 || last[0].Now == nil || last[0].Now.Name != "Grep" || last[0].State != "running" {
 		t.Fatalf("subagent calls: %+v", last)
+	}
+}
+
+func TestToolOutcomeIgnoresPartialDecode(t *testing.T) {
+	_, _, outcome, ok := messageBlocks([]byte(`{"message":{"content":"text"},"toolUseResult":{"isAsync":true,"status":1},"tool_use_result":{"agentId":"a"}}`))
+	if !ok || outcome != (toolOutcome{AgentID: "a"}) {
+		t.Fatalf("partial outcome: %+v", outcome)
+	}
+	raw, _ := json.Marshal(" " + strings.Repeat("读", 200))
+	if detail := toolDetail(map[string]json.RawMessage{"subject": raw}); detail != strings.Repeat("读", 160) {
+		t.Fatal(detail)
 	}
 }

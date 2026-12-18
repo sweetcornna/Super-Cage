@@ -108,3 +108,10 @@ func TestSQEscapeBash(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupLongValue(t *testing.T) {
+	v := strings.Repeat("αabc", 16384)
+	if got, st := Lookup("K="+v+"'a\nb'", "K"); st != Found || got != v+"a\nb" {
+		t.Fatalf("status %d, got %d bytes", st, len(got))
+	}
+}
