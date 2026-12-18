@@ -1,11 +1,12 @@
 package containerenv
 
 import (
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lima-vm/lima/v2/pkg/guestidentity"
 )
 
 func fixtureConfig() Config {
@@ -36,6 +37,19 @@ func TestConfigRequiresPinnedLocalRootlessEngine(t *testing.T) {
 	}
 	if current.Name() != reloaded.Name() || current.Config() != reloaded.Config() {
 		t.Fatal("configuration identity did not persist")
+	}
+	original, err := os.ReadFile(filepath.Join(profile, "container.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "container.json"), append(original, strings.Repeat(" ", 64<<10)+"{}"...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(profile); err == nil {
+		t.Fatal("ignored hidden trailing configuration")
+	}
+	if err := os.WriteFile(filepath.Join(profile, "container.json"), original, 0600); err != nil {
+		t.Fatal(err)
 	}
 	changed := fixtureConfig()
 	changed.Image = "sha256:" + strings.Repeat("b", 64)

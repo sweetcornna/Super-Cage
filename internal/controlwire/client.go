@@ -62,6 +62,9 @@ func Open(profile string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if record.Auth == 0 {
+		return nil, controlclient.ErrControllerOutdated
+	}
 	return &Client{
 		record: record,
 		origin: controlclient.Origin(record),

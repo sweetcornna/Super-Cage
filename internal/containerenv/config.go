@@ -66,22 +66,20 @@ func Load(profile string) (*Runtime, error) {
 		return nil, err
 	}
 	path := filepath.Join(profile, "container.json")
-	if err := host.CheckPrivateFile(path); err != nil {
-		return nil, err
-	}
-	file, err := os.Open(path)
+	file, err := host.OpenPrivateFile(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 	var config Config
-	decoder := json.NewDecoder(io.LimitReader(file, 64<<10))
+	input := &io.LimitedReader{R: file, N: (64 << 10) + 1}
+	decoder := json.NewDecoder(input)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&config); err != nil {
 		return nil, errors.New("容器配置格式无效")
 	}
 	var extra any
-	if decoder.Decode(&extra) != io.EOF {
+	if decoder.Decode(&extra) != io.EOF || input.N == 0 {
 		return nil, errors.New("容器配置必须只有一个 JSON 对象")
 	}
 	if err := config.Validate(); err != nil {
@@ -113,7 +111,11 @@ func Configure(profile string, config Config) (*Runtime, error) {
 		}
 		return existing, nil
 	}
-	if err := writePrivateJSON(filepath.Join(profile, "container.json"), config); err != nil {
+	data, err := json.Marshal(config)
+	if err != nil {
+		return nil, err
+	}
+	if err := host.WriteNewPrivateFile(filepath.Join(profile, "container.json"), data); err != nil {
 		return nil, err
 	}
 	return newRuntime(profile, config), nil
@@ -140,22 +142,5 @@ func writePrivateJSON(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".container-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	if err = host.ProtectFile(file.Name()); err == nil {
-		_, err = file.Write(data)
-	}
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
+	return host.WritePrivateFile(path, data)
 }

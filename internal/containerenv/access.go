@@ -8,13 +8,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/sylvinus/agent-vm/internal/guestprofile"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
+	"github.com/sylvinus/agent-vm/internal/guestprofile"
 	"github.com/sylvinus/agent-vm/internal/host"
 	"golang.org/x/crypto/ssh"
 )
@@ -24,10 +24,7 @@ func (r *Runtime) ensureSSHKey() ([]byte, error) {
 		return nil, err
 	}
 	path := filepath.Join(r.InstanceDir(), "id_ed25519")
-	if data, err := os.ReadFile(path); err == nil {
-		if err := host.CheckPrivateFile(path); err != nil {
-			return nil, err
-		}
+	if data, err := host.ReadPrivateFile(path); err == nil {
 		key, err := ssh.ParsePrivateKey(data)
 		if err != nil {
 			return nil, errors.New("容器 SSH 密钥无效；未覆盖现有密钥")
@@ -44,15 +41,7 @@ func (r *Runtime) ensureSSHKey() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return nil, err
-	}
-	err = pem.Encode(file, block)
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
+	if err := host.WriteNewPrivateFile(path, pem.EncodeToMemory(block)); err != nil {
 		return nil, err
 	}
 	key, err := ssh.NewPublicKey(private.Public())
@@ -127,10 +116,7 @@ cat /etc/ssh/ssh_host_ed25519_key.pub
 	}
 	line := "cage-container-" + r.identity + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))) + "\n"
 	path := filepath.Join(r.InstanceDir(), "known_hosts")
-	if old, err := os.ReadFile(path); err == nil {
-		if err := host.CheckPrivateFile(path); err != nil {
-			return err
-		}
+	if old, err := host.ReadPrivateFile(path); err == nil {
 		if !bytes.Equal(old, []byte(line)) {
 			return errors.New("容器 SSH 主机密钥已变化；拒绝覆盖信任记录")
 		}
@@ -138,7 +124,7 @@ cat /etc/ssh/ssh_host_ed25519_key.pub
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return os.WriteFile(path, []byte(line), 0600)
+	return host.WriteNewPrivateFile(path, []byte(line))
 }
 
 func sshConfigValue(value string) (string, error) {
@@ -161,7 +147,7 @@ func (r *Runtime) writeSSHConfig(port int, user string) error {
 		return err
 	}
 	data := fmt.Sprintf("Host cage-container\n HostName 127.0.0.1\n Port %d\n User %s\n IdentityFile %s\n IdentitiesOnly yes\n HostKeyAlias cage-container-%s\n HostKeyAlgorithms ssh-ed25519\n UserKnownHostsFile %s\n StrictHostKeyChecking yes\n PasswordAuthentication no\n KbdInteractiveAuthentication no\n ForwardAgent no\n ForwardX11 no\n PermitLocalCommand no\n", port, user, identity, r.identity, known)
-	return os.WriteFile(r.SSHConfig(), []byte(data), 0600)
+	return host.WritePrivateFile(r.SSHConfig(), []byte(data))
 }
 
 // Stop retains the complete container filesystem and host profile. Only the

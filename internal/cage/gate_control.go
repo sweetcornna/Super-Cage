@@ -203,13 +203,15 @@ type GateClient struct{ record gateRecord }
 
 func OpenGateClient(instanceDir string) (*GateClient, error) {
 	path := filepath.Join(instanceDir, gateRecordName)
-	if err := host.CheckPrivateFile(path); err != nil {
+	file, err := host.OpenPrivateFile(path)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("网络门槛控制记录不存在：%w", os.ErrNotExist)
 		}
 		return nil, errors.New("网络门槛控制记录不可用，请停止并重启环境")
 	}
-	data, err := os.ReadFile(path)
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
 	if err != nil || len(data) > 4096 {
 		return nil, errors.New("网络门槛控制记录不可读")
 	}
