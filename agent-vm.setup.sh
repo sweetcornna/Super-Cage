@@ -135,11 +135,15 @@ export PATH="$HOME/.local/bin:$PATH"
 # apt-get` below went out without the proxy and failed (#25). Keeping them
 # through sudo covers this script and every VM cloned from this base. Checked
 # with visudo before it is installed: a broken sudoers file breaks sudo.
-printf 'Defaults env_keep += "http_proxy https_proxy ftp_proxy no_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY NO_PROXY"\n' \
-  > /tmp/agent-vm-proxy.sudoers
-sudo visudo -cqf /tmp/agent-vm-proxy.sudoers
-sudo install -m 0440 -o root -g root /tmp/agent-vm-proxy.sudoers /etc/sudoers.d/10-agent-vm-proxy
-rm -f /tmp/agent-vm-proxy.sudoers
+(
+  # Keep the checked file root-owned from creation to installation. GNU
+  # install -T replaces a pre-existing link instead of writing through it.
+  printf 'Defaults env_keep += "http_proxy https_proxy ftp_proxy no_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY NO_PROXY"\n' |
+    sudo install -T -m 0440 -o root -g root /dev/stdin /tmp/agent-vm-proxy.sudoers.$$
+  trap 'sudo rm -f /tmp/agent-vm-proxy.sudoers.$$' EXIT
+  sudo visudo -cqf /tmp/agent-vm-proxy.sudoers.$$
+  sudo install -m 0440 -o root -g root /tmp/agent-vm-proxy.sudoers.$$ /etc/sudoers.d/10-agent-vm-proxy
+)
 
 # Disable needrestart's interactive prompts
 sudo mkdir -p /etc/needrestart/conf.d
@@ -420,13 +424,18 @@ fi
 # A top-level TOML key as the first line of <file>, where the tables the MCP
 # config appends later cannot capture it. Skipped when the key is there.
 toml_prepend() {
-  local file="$1" key="$2" value="$3"
+  local file="$1" key="$2" value="$3" temp
   mkdir -p "$(dirname "$file")"
   if [[ -f "$file" ]] && grep -q "^$key *=" "$file"; then
     return 0
   fi
-  { printf '%s = %s\n' "$key" "$value"; [[ ! -f "$file" ]] || cat "$file"; } > "$file.tmp"
-  mv "$file.tmp" "$file"
+  (
+    temp="$(mktemp "$file.XXXXXXXX")"
+    trap 'rm -f "$temp"' EXIT
+    printf '%s = %s\n' "$key" "$value" > "$temp"
+    if [[ -f "$file" ]]; then cat "$file" >> "$temp"; fi
+    mv "$temp" "$file"
+  )
 }
 
 # The URL <ref> points to from the http(s) URL <base>, fragments dropped:
@@ -480,13 +489,14 @@ schema_url_resolve() {
 # These are the machine settings: a json.schemas of the user settings would
 # be replaced by this one, not added to (VS Code merges objects across
 # settings, not arrays). A schema of your own goes in a workspace's settings.
-code_server_schemas() {
-  local ext_dir="$1" out="$2" dir u f r base i n=0
+code_server_schemas() { (
+  local ext_dir="$1" out="$2" dir u f r base entry i n=0
   local -a level next fetch
   local -A seen urls
-  dir="$(mktemp -d)"
+  dir="$(mktemp -d)" || return 1
+  trap 'rm -rf "$dir"' EXIT
   : > "$dir/entries"
-  mapfile -t level < <(jq -r '.contributes.jsonValidation[]?.url | select(test("^https?://"))' \
+  mapfile -t level < <(jq -r '.contributes.jsonValidation[]?.url | strings | select(test("^https?://"))' \
     "$ext_dir"/*/package.json | sort -u)
   while [[ ${#level[@]} -gt 0 ]]; do
     fetch=() urls=() next=()
@@ -501,15 +511,15 @@ code_server_schemas() {
       fetch+=(-o "$dir/$n.json" "${u/#https:\/\/json.schemastore.org\//https://www.schemastore.org/}")
     done
     # Each file checked below: one failed download fails curl as a whole.
-    [[ ${#fetch[@]} -eq 0 ]] || curl -fsSL --max-time 30 --parallel --parallel-max 8 "${fetch[@]}" </dev/null || true
+    [[ ${#fetch[@]} -eq 0 ]] || curl -fsSL --globoff --max-time 30 --parallel --parallel-max 8 "${fetch[@]}" </dev/null || true
     for i in "${!urls[@]}"; do
       u="${urls[$i]}"
       f="$dir/$i.json"
-      if ! jq -c --arg u "$u" '{url: $u, schema: .}' "$f" > "$f.entry" 2>/dev/null; then
+      if ! entry="$(jq -ce --arg u "$u" '{url: $u, schema: .}' "$f" 2>/dev/null)"; then
         echo "Warning: could not download the JSON schema $u: files using it are not validated." >&2
         continue
       fi
-      cat "$f.entry" >> "$dir/entries"
+      printf '%s\n' "$entry" >> "$dir/entries"
       # A schema may be true or false, which has no $id to read.
       base="$(jq -r 'objects | (."$id" // .id // empty) | strings | select(test("^https?://"))' "$f")"
       [[ -n "$base" ]] || base="$u"
@@ -521,7 +531,7 @@ code_server_schemas() {
   done
   mkdir -p "$(dirname "$out")"
   jq -sc '{"json.schemas": .}' "$dir/entries" > "$out"
-  rm -rf "$dir"
+)
 }
 
 if [[ "$INSTALL_CODE_SERVER" == "1" ]]; then
@@ -588,11 +598,15 @@ if [[ "$INSTALL_CODE_SERVER" == "1" ]]; then
   # do for the CLI. These keys are machine-scoped: code-server ignores them in
   # the user settings.
   if [[ "$INSTALL_CODE_CLAUDE" == "1" ]]; then
-    jq -c '. + {
-      "claudeCode.allowDangerouslySkipPermissions": true,
-      "claudeCode.initialPermissionMode": "bypassPermissions"
-    }' "$cs_machine" > "$cs_machine.tmp"
-    mv "$cs_machine.tmp" "$cs_machine"
+    (
+      temp="$(mktemp "$cs_machine.XXXXXXXX")"
+      trap 'rm -f "$temp"' EXIT
+      jq -ce '. + {
+        "claudeCode.allowDangerouslySkipPermissions": true,
+        "claudeCode.initialPermissionMode": "bypassPermissions"
+      }' "$cs_machine" > "$temp"
+      mv "$temp" "$cs_machine"
+    )
   fi
   # Codex and Vibe have no setting for it: their extensions start in the mode
   # the agent's own config names. These match the flags the command line gets
@@ -610,7 +624,12 @@ if [[ "$INSTALL_CODE_SERVER" == "1" ]]; then
     mkdir -p "$HOME/.config/opencode"
     oc_config="$HOME/.config/opencode/opencode.json"
     [ -f "$oc_config" ] || echo '{"$schema": "https://opencode.ai/config.json"}' > "$oc_config"
-    jq '.permission = "allow"' "$oc_config" > "$oc_config.tmp" && mv "$oc_config.tmp" "$oc_config"
+    (
+      temp="$(mktemp "$oc_config.XXXXXXXX")"
+      trap 'rm -f "$temp"' EXIT
+      jq -e '.permission = "allow"' "$oc_config" > "$temp"
+      mv "$temp" "$oc_config"
+    )
   fi
   # Written by code-server on its first run, with a password of its own.
   rm -rf "$HOME/.config/code-server"
@@ -634,10 +653,8 @@ configure_mcp() {
   # file that uses `command -v` elsewhere invites a double-take.
   local name="$1" cmd="$2"
   shift 2
-  # One arg per line into jq -R, so an argument containing a newline would be
-  # split. None of the callers pass one.
-  local args_json
-  args_json="$(printf '%s\n' "$@" | jq -R . | jq -sc .)"
+  local args_json temp
+  args_json="$(jq -cn --args '$ARGS.positional' -- "$@")" || return 1
 
   if [[ "$HAS_CLAUDE" == "1" ]]; then
     echo "Configuring $name MCP server for Claude..."
@@ -645,12 +662,13 @@ configure_mcp() {
     [ -f "$config" ] || echo '{}' > "$config"
     # Guarded: `a && b` is exempt from `set -e`, and this is not the last
     # statement of the function, so a jq failure (invalid JSON in an existing
-    # config, full disk) would otherwise leave a stray .tmp behind and let setup
+    # config, full disk) would otherwise leave a temporary file behind and let setup
     # finish "successfully" without the MCP server.
-    if ! { jq --arg n "$name" --arg c "$cmd" --argjson a "$args_json" \
+    temp="$(mktemp "$config.XXXXXXXX")" || return 1
+    if ! { jq -e --arg n "$name" --arg c "$cmd" --argjson a "$args_json" \
              '.mcpServers[$n] = {"command": $c, "args": $a}' \
-             "$config" > "$config.tmp" && mv "$config.tmp" "$config"; }; then
-      rm -f "$config.tmp"
+             "$config" > "$temp" && mv "$temp" "$config"; }; then
+      rm -f "$temp"
       echo "Error: failed to write '$name' into $config" >&2
       return 1
     fi
@@ -661,10 +679,11 @@ configure_mcp() {
     mkdir -p "$HOME/.config/opencode"
     local config="$HOME/.config/opencode/opencode.json"
     [ -f "$config" ] || echo '{"$schema": "https://opencode.ai/config.json"}' > "$config"
-    if ! { jq --arg n "$name" --arg c "$cmd" --argjson a "$args_json" \
+    temp="$(mktemp "$config.XXXXXXXX")" || return 1
+    if ! { jq -e --arg n "$name" --arg c "$cmd" --argjson a "$args_json" \
              '.mcp[$n] = {"type": "local", "command": ([$c] + $a), "enabled": true}' \
-             "$config" > "$config.tmp" && mv "$config.tmp" "$config"; }; then
-      rm -f "$config.tmp"
+             "$config" > "$temp" && mv "$temp" "$config"; }; then
+      rm -f "$temp"
       echo "Error: failed to write '$name' into $config" >&2
       return 1
     fi

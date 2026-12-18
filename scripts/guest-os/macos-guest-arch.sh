@@ -1,6 +1,8 @@
 #!/bin/sh
 # Shared native build and pinned package selection for the macOS guest.
 # Source this before creating output directories or starting downloads.
+# The build scripts sourcing this file consume the package pins and architecture names.
+# shellcheck disable=SC2034
 case "${CAGE_MACOS_GUEST_ARCH:-$(uname -m)}" in
     arm64|aarch64)
         CAGE_MACOS_NATIVE_ARCH=arm64

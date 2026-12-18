@@ -6,8 +6,8 @@ stage=$(cygpath -u "$2")
 source_dir="$stage/source"
 build_dir="$stage/build"
 export TMPDIR="$stage/tmp"
-export TMP="$(cygpath -w "$TMPDIR")"
-export TEMP="$TMP"
+TMP="$(cygpath -w "$TMPDIR")"
+export TMP TEMP="$TMP"
 mkdir -p "$TMPDIR"
 
 if [[ "$phase" == configure ]]; then

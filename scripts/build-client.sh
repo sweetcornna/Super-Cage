@@ -78,9 +78,13 @@ else
   pkg-config --exists gtk+-3.0 json-glib-1.0
   app="$stage/result/app"
   mkdir -p "$app"
+  pkg_flags=$(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0)
+  # pkg-config backslash-escapes spaces in paths. Consume those escapes here.
+  # shellcheck disable=SC2162
+  read -a flags <<< "$pkg_flags"
   cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     "-DCAGE_VERSION=\"$version\"" -DCAGE_CLIENT_ONLY=1 desktop/linux/cage-desktop.c \
-    $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0) -o "$app/cage-desktop"
+    "${flags[@]}" -o "$app/cage-desktop"
   install -m 755 "$stage/cage" "$app/cage"
   node scripts/bundle-cloud-kit.mjs "$app"
   touch "$app/client-only"
