@@ -10,6 +10,7 @@ import (
 
 	vm "github.com/sylvinus/agent-vm/internal/mounts/spec"
 	"github.com/sylvinus/agent-vm/internal/paths"
+	"github.com/sylvinus/agent-vm/internal/state"
 )
 
 // FileMount is a single file of ~/.agent-vm/volumes: hardlinked into a
@@ -83,7 +84,11 @@ func Build(s Shares) ([]vm.Mount, []FileMount) {
 			}
 			dir, slot := stageDirectory(s.StateDir, s.VM, filepath.Base(e.Src), idx)
 			staged := dir + "/" + filepath.Base(e.Src)
-			if dir == "" || !Stage(src, staged, s.Warn) {
+			stage := Stage
+			if e.physical != "" {
+				stage = stagePhysical
+			}
+			if dir == "" || !stage(src, staged, s.Warn) {
 				w("Warning: Failed to stage '%s', skipping.", e.Src)
 				continue
 			}
@@ -131,25 +136,32 @@ func stageDirectory(state, vmName, base string, index int) (string, int) {
 	}
 	defer root.Close()
 	parent := filepath.Join("file-mounts", vmName)
-	if err := root.MkdirAll(parent, 0700); err != nil {
+	makeDir := func(rel string) bool {
+		if err := root.Mkdir(rel, 0700); err != nil && !os.IsExist(err) {
+			return false
+		}
+		info, err := root.Lstat(rel)
+		return err == nil && info.IsDir()
+	}
+	if !makeDir("file-mounts") || !makeDir(parent) {
 		return "", index
 	}
 	for ; ; index++ {
 		rel := filepath.Join(parent, strconv.Itoa(index))
-		if err := root.Mkdir(rel, 0700); err != nil && !os.IsExist(err) {
+		if !makeDir(rel) {
 			return "", index
 		}
-		info, err := root.Lstat(rel)
-		if err != nil || !info.IsDir() {
-			return "", index
-		}
-		dir := paths.Host(filepath.Join(state, rel))
-		entries, err := os.ReadDir(dir)
+		dir, err := root.Open(rel)
 		if err != nil {
 			return "", index
 		}
+		entries, err := dir.ReadDir(2)
+		dir.Close()
+		if err != nil && err != io.EOF {
+			return "", index
+		}
 		if len(entries) == 0 || len(entries) == 1 && entries[0].Name() == base {
-			return dir, index
+			return paths.Host(filepath.Join(state, rel)), index
 		}
 	}
 }
@@ -158,6 +170,28 @@ func stageDirectory(state, vmName, base string, index int) (string, int) {
 // (same inode) without sharing its folder; by a copy when they are on two
 // file systems, with a warning: then changes reach the VM on its next start.
 func Stage(src, dst string, warn io.Writer) bool {
+	// Refreshing an existing VM reads the recorded source again. A file
+	// replaced by a symlink must not turn into a share of private state.
+	physical, err := paths.Real(src)
+	if err != nil {
+		return false
+	}
+	st, err := state.Default()
+	if err != nil {
+		return false
+	}
+	home := paths.Home()
+	refs := Refs(home, "", string(st), filepath.Join(home, ".lima"))
+	if _, bad := UnsafeLocation(physical, refs); bad {
+		return false
+	}
+	if _, bad := CredentialLocation(physical, refs); bad {
+		return false
+	}
+	return stagePhysical(physical, dst, warn)
+}
+
+func stagePhysical(src, dst string, warn io.Writer) bool {
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return false
@@ -165,14 +199,6 @@ func Stage(src, dst string, warn io.Writer) bool {
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
 		return false
 	}
-	// The file itself: link(2) links a symlink as one (stow's dotfiles), which
-	// would leave dst pointing out of the folder the VM is given. The checks
-	// made on src were on that file too (UnsafeLocation).
-	physical, err := paths.Resolve(src)
-	if err != nil {
-		return false
-	}
-	src = physical
 	info, err := os.Lstat(src)
 	if err != nil || !info.Mode().IsRegular() {
 		return false

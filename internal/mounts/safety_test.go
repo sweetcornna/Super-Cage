@@ -246,3 +246,38 @@ func TestFileShareRejectsLinkedStageParent(t *testing.T) {
 		t.Fatal("wrote outside state")
 	}
 }
+
+func TestStageRefreshRejectsMovedSecrets(t *testing.T) {
+	s := newSandbox(t)
+	t.Setenv("HOME", s.home)
+	t.Setenv("USERPROFILE", s.home)
+	t.Setenv("AGENT_VM_STATE_DIR", s.state)
+	src, dst := s.root+"/data/file.txt", s.root+"/stage/file"
+	if !Stage(src, dst, io.Discard) {
+		t.Fatal("ordinary file refused")
+	}
+	if err := os.Rename(src, s.state+"/secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.state+"/key", []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(s.state+"/key", src); err != nil {
+		t.Skip(err)
+	}
+	if Stage(src, dst, io.Discard) {
+		t.Fatal("refreshed a private source")
+	}
+	if b, err := os.ReadFile(dst); err != nil || string(b) != "x" {
+		t.Fatal("lost prior staged bytes", err)
+	}
+	if err := os.Mkdir(s.state+"/lima", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("lima", s.state+"/file-mounts"); err != nil {
+		t.Fatal(err)
+	}
+	if dir, _ := stageDirectory(s.state, "vm", "file", 0); dir != "" {
+		t.Fatal("staged into another private directory")
+	}
+}
