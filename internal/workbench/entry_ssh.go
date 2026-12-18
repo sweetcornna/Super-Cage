@@ -1012,33 +1012,11 @@ func (s *Server) entryRunHop(ctx context.Context, conn *entryConn, channel ssh.C
 // the same script, hop and limit as a terminal from the menu (kind shell),
 // with the client's window size and the device as its origin. The client's
 // TERM is not used: every Cage terminal is xterm-256color (design 5.8).
-// entryLockOperation takes the environment's operation lock, waiting
-// briefly: several ssh -t sessions often start together (a script, a tmux
-// layout, Herdr's TUI), and each must get its terminal instead of "环境正在执
-// 行其他操作". It retries like lockProjectOperation and stops at once when the
-// connection is cut.
+// Several SSH sessions can start together. Wait only while connected.
 func (s *Server) entryLockOperation(ctx context.Context) bool {
-	if s.op.TryLock() {
-		return true
-	}
 	wait, cancel := context.WithTimeout(ctx, entryOperationWait)
 	defer cancel()
-	retry := time.NewTicker(projectOperationRetry)
-	defer retry.Stop()
-	for {
-		select {
-		case <-wait.Done():
-			return false
-		case <-retry.C:
-			if s.op.TryLock() {
-				if ctx.Err() != nil {
-					s.op.Unlock()
-					return false
-				}
-				return true
-			}
-		}
-	}
+	return s.op.LockContext(wait) == nil
 }
 
 func (s *Server) createEntryTerminal(conn *entryConn, pty entryPTYRequest, command string) (*terminalSession, error) {

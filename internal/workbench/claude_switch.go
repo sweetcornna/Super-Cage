@@ -376,8 +376,8 @@ func (s *Server) mobileSessionAccount(w http.ResponseWriter, r *http.Request) {
 // changeClaudeSession applies change to a session record under the operation
 // lock and the unlock check.
 func (s *Server) changeClaudeSession(ctx context.Context, id string, change func(*mobileRecord) error) error {
-	if !s.op.TryLock() {
-		return errTerminalBusy
+	if err := s.op.LockContext(ctx); err != nil {
+		return err
 	}
 	defer s.op.Unlock()
 	s.account.mu.Lock()
@@ -521,11 +521,17 @@ func (s *Server) undoClaudeSwitch(ctx context.Context, id string, input claudeSw
 }
 
 func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claudeSwitchInput, automatic bool) error {
-	if !s.op.TryLock() {
-		return errTerminalBusy
+	if automatic {
+		if !s.op.TryLock() {
+			return errTerminalBusy
+		}
+	} else if err := s.op.LockContext(ctx); err != nil {
+		return err
 	}
 	defer s.op.Unlock()
-	s.conversationMu.Lock()
+	if err := s.conversationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.conversationMu.Unlock()
 	s.account.mu.Lock()
 	allowed := s.mobileAuthorized(ctx)
@@ -790,11 +796,13 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 }
 
 func (s *Server) cancelClaudeSwitch(ctx context.Context, id, requestID string) error {
-	if !s.op.TryLock() {
-		return errTerminalBusy
+	if err := s.op.LockContext(ctx); err != nil {
+		return err
 	}
 	defer s.op.Unlock()
-	s.conversationMu.Lock()
+	if err := s.conversationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.conversationMu.Unlock()
 	s.account.mu.Lock()
 	allowed := s.mobileAuthorized(ctx)

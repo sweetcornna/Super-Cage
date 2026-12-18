@@ -215,7 +215,9 @@ func (s *Server) runGuestHelperLoginScript(ctx context.Context, started time.Tim
 }
 
 func (s *Server) discoverTerminalConversations(ctx context.Context, paths []string) error {
-	s.conversationMu.Lock()
+	if err := s.conversationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.conversationMu.Unlock()
 	s.mu.Lock()
 	ready := s.ready && !s.closing
@@ -533,7 +535,9 @@ func (s *Server) followConversationID() {
 }
 
 func (s *Server) terminalConversationView(ctx context.Context, id string) (mobileSession, error) {
-	s.conversationMu.Lock()
+	if err := s.conversationMu.LockContext(ctx); err != nil {
+		return mobileSession{}, err
+	}
 	defer s.conversationMu.Unlock()
 	m := &s.mobileCLI
 	m.mu.Lock()
@@ -695,8 +699,8 @@ func (s *Server) cliConversationRoot(record *mobileRecord) string {
 }
 
 func (s *Server) terminalConversationAction(ctx context.Context, id string, input map[string]any) (mobileSession, error) {
-	if !s.op.TryLock() {
-		return mobileSession{}, errTerminalBusy
+	if err := s.op.LockContext(ctx); err != nil {
+		return mobileSession{}, err
 	}
 	defer s.op.Unlock()
 	s.account.mu.Lock()

@@ -115,7 +115,7 @@ type Server struct {
 	windowsNetwork                                   *windowsHostNetwork
 	appUpdate                                        appUpdateState
 	appUpdateSealed                                  bool
-	op                                               sync.Mutex
+	op                                               operationMutex
 	profile, configPath, exe, origin, token, session string
 	proofKey                                         string
 	mu                                               sync.Mutex
@@ -129,9 +129,9 @@ type Server struct {
 	credentials                                      guestCredentials
 	terminals                                        terminalManager
 	mobileCLI                                        mobileCLIStore
-	conversationMu                                   sync.Mutex
+	conversationMu                                   operationMutex
 	cliDiscovery                                     cliDiscovery
-	mobileConnectMu                                  sync.Mutex
+	mobileConnectMu                                  operationMutex
 	mobileUploads                                    mobileUploads
 	audioClients                                     int
 	projectShares                                    map[string]*projectShare

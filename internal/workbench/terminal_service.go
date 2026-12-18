@@ -525,8 +525,8 @@ func (m *terminalManager) close() {
 
 func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		if !s.op.TryLock() {
-			return nil, errTerminalBusy
+		if err := s.op.LockContext(input.requestContext); err != nil {
+			return nil, err
 		}
 		session, err := s.createTerminalLocked(input)
 		s.op.Unlock()

@@ -23,8 +23,8 @@ func (s *Server) promoteMobileVerifyCommand(ctx context.Context, workspace strin
 // Older phones created headless sessions. Reuse their CLI UUID only after the
 // original provider binding has been checked, without sending a model request.
 func (s *Server) promoteMobileConversation(ctx context.Context, id string) error {
-	if !s.op.TryLock() {
-		return errTerminalBusy
+	if err := s.op.LockContext(ctx); err != nil {
+		return err
 	}
 	defer s.op.Unlock()
 	m := &s.mobileCLI

@@ -455,8 +455,8 @@ func (s *Server) openHerdrViewer(ctx context.Context, id string) (*terminalSessi
 		return old, nil
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		if !s.op.TryLock() {
-			return nil, errTerminalBusy
+		if err := s.op.LockContext(ctx); err != nil {
+			return nil, err
 		}
 		session, err := s.openHerdrViewerLocked(id, view)
 		s.op.Unlock()

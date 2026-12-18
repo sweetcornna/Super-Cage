@@ -65,22 +65,27 @@ func (s *Server) mobileOpenTerminal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "终端恢复请求无效", http.StatusBadRequest)
 		return
 	}
-	s.mobileConnectMu.Lock()
-	defer s.mobileConnectMu.Unlock()
-	if view, terminal, ok := s.authorizedMobileSessionRecord(w, r); !ok {
+	if err := s.mobileConnectMu.LockContext(r.Context()); err != nil {
+		requestError(w, err)
 		return
-	} else if input.RecoverTerminal != "" && (!terminal || view.DesktopTerminalID != input.RecoverTerminal || view.Archived) {
+	}
+	defer s.mobileConnectMu.Unlock()
+	view, shared, ok := s.authorizedMobileSessionRecord(w, r)
+	if !ok {
+		return
+	}
+	if input.RecoverTerminal != "" && (!shared || view.DesktopTerminalID != input.RecoverTerminal || view.Archived) {
 		http.Error(w, errTerminalRecoveryUnavailable.Error(), http.StatusConflict)
 		return
 	} else if view.Provider == codexProvider {
 		s.openCodexSession(w, r, view, input.RecoverTerminal)
 		return
 	}
-	view, ok := s.authorizedMobileSession(w, r)
+	view, ok = s.activeMobileSession(w, r, view, shared)
 	if !ok {
 		return
 	}
-	if !s.isTerminalConversation(view.ID) {
+	if !shared {
 		if err := s.promoteMobileConversation(r.Context(), view.ID); err != nil {
 			http.Error(w, err.Error(), 409)
 			return
@@ -187,15 +192,28 @@ func (s *Server) mobileOpenTerminal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
-	view.DesktopTerminalID = terminal.id
 	if input.Automatic {
 		view, err = s.terminalConversationView(r.Context(), view.ID)
 		if err != nil {
 			http.Error(w, err.Error(), 503)
 			return
 		}
+	} else {
+		view = s.sessionAfterOpen(view)
+		view.DesktopTerminalID = terminal.id
 	}
 	jsonReply(w, view)
+}
+
+// A rename or pin may have committed while this open waited for the
+// operation lock. Read the published attachment and metadata together.
+func (s *Server) sessionAfterOpen(view mobileSession) mobileSession {
+	s.mobileCLI.mu.Lock()
+	defer s.mobileCLI.mu.Unlock()
+	if record, err := s.mobileCLI.record(s.profile, view.ID); err == nil {
+		return record.snapshot()
+	}
+	return view
 }
 
 // openCodexSession opens a Codex session in its desktop terminal. Shipped
@@ -226,12 +244,7 @@ func (s *Server) openCodexSession(w http.ResponseWriter, r *http.Request, view m
 		}
 		return
 	}
-	s.mobileCLI.mu.Lock()
-	record, err := s.mobileCLI.record(s.profile, view.ID)
-	if err == nil {
-		view = record.snapshot()
-	}
-	s.mobileCLI.mu.Unlock()
+	view = s.sessionAfterOpen(view)
 	view.DesktopTerminalID, view.Owner, view.Running = terminal.id, "desktop", true
 	jsonReply(w, view)
 }
@@ -648,6 +661,9 @@ func (s *Server) sessionListAnswer(granted map[string]bool, archived bool, list 
 	answer.Revision = hex.EncodeToString(sum[:16])
 	return answer, nil
 }
+
+var errMobileProject = errors.New("项目未授权或已不可用")
+
 func (s *Server) mobileNewSession(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		ID        string `json:"id"`
@@ -666,64 +682,73 @@ func (s *Server) mobileNewSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "不支持的会话类型", 400)
 		return
 	}
-	workspace, err := s.projectWorkspace(input.Workspace)
+	view, err := s.createMobileSession(r.Context(), input.ID, input.Workspace, input.Provider)
 	if err != nil {
-		http.Error(w, "项目未授权或已不可用", 403)
+		status := http.StatusConflict
+		switch {
+		case errors.Is(err, errMobileLocked):
+			status = http.StatusLocked
+		case errors.Is(err, errMobileProject):
+			status = http.StatusForbidden
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
-	if input.Provider == codexProvider {
-		view, err := s.createCodexConversation(r.Context(), input.ID, workspace)
-		if errors.Is(err, errMobileLocked) {
-			http.Error(w, err.Error(), http.StatusLocked)
-			return
+	jsonReply(w, view)
+}
+
+// A shared Claude session and its terminal are admitted together. In
+// particular, a phone disconnected in the queue leaves no empty record.
+func (s *Server) createMobileSession(ctx context.Context, id, path, provider string) (mobileSession, error) {
+	if provider != codexProvider {
+		if err := s.op.LockContext(ctx); err != nil {
+			return mobileSession{}, err
 		}
-		if err != nil {
-			http.Error(w, err.Error(), 409)
-			return
-		}
-		jsonReply(w, view)
-		return
+		defer s.op.Unlock()
+	}
+	workspace, err := s.projectWorkspace(path)
+	if err != nil {
+		return mobileSession{}, errMobileProject
+	}
+	if provider == codexProvider {
+		return s.createCodexConversation(ctx, id, workspace)
 	}
 	s.mu.Lock()
 	shared := sharedCLILauncher(claudeTerminalCommand(s.preferences))
 	s.mu.Unlock()
 	if !shared {
-		http.Error(w, "当前启动命令无法连接手机，请在主机使用 claude 或 ccs 配置名", 409)
-		return
+		return mobileSession{}, errors.New("当前启动命令无法连接手机，请在主机使用 claude 或 ccs 配置名")
 	}
 	s.account.mu.Lock()
-	if !s.mobileAuthorized(r.Context()) {
+	if !s.mobileAuthorized(ctx) {
 		s.account.mu.Unlock()
-		http.Error(w, errMobileLocked.Error(), 423)
-		return
+		return mobileSession{}, errMobileLocked
 	}
-	view, err := s.mobileCLI.create(s.profile, workspace, input.ID)
+	view, err := s.mobileCLI.create(s.profile, workspace, id)
 	s.account.mu.Unlock()
 	if err != nil {
-		http.Error(w, "无法创建会话，请检查编号、磁盘和目录权限", 409)
-		return
+		return mobileSession{}, errors.New("无法创建会话，请检查编号、磁盘和目录权限")
 	}
 	// Older phones do not send shared. The host chooses the common session
 	// implementation, so updating only the computer still fixes new sessions.
 	if len(view.Turns) == 0 {
-		if _, err := s.createTerminal(terminalRequest{Workspace: workspace, Kind: "claude", sharedID: view.ID, requestContext: r.Context()}); err != nil {
-			http.Error(w, err.Error(), 409)
-			return
+		if _, err := s.createTerminalLocked(terminalRequest{Workspace: workspace, Kind: "claude", sharedID: view.ID, requestContext: ctx}); err != nil {
+			return mobileSession{}, err
 		}
-		s.mobileCLI.mu.Lock()
-		record, err := s.mobileCLI.record(s.profile, view.ID)
-		if err == nil {
-			view = record.snapshot()
-		}
-		s.mobileCLI.mu.Unlock()
+		view = s.sessionAfterOpen(view)
 	}
-	jsonReply(w, view)
+	return view, nil
 }
+
 func (s *Server) authorizedMobileSession(w http.ResponseWriter, r *http.Request) (mobileSession, bool) {
 	view, terminal, ok := s.authorizedMobileSessionRecord(w, r)
 	if !ok {
 		return view, false
 	}
+	return s.activeMobileSession(w, r, view, terminal)
+}
+
+func (s *Server) activeMobileSession(w http.ResponseWriter, r *http.Request, view mobileSession, terminal bool) (mobileSession, bool) {
 	if view.Archived {
 		http.Error(w, "此会话已归档，请先在设置中的已归档会话撤销归档", http.StatusGone)
 		return view, false
@@ -747,7 +772,9 @@ func (s *Server) authorizedMobileSessionRecord(w http.ResponseWriter, r *http.Re
 	m.mu.Lock()
 	record, err := m.record(s.profile, id)
 	var view mobileSession
+	var terminal bool
 	if err == nil {
+		terminal = record.Terminal
 		if record.Deleted {
 			err = os.ErrNotExist
 		}
@@ -763,10 +790,10 @@ func (s *Server) authorizedMobileSessionRecord(w http.ResponseWriter, r *http.Re
 		return view, false, false
 	}
 	if _, err := s.projectWorkspace(view.Workspace); err != nil {
-		http.Error(w, "项目未授权或已不可用", 403)
+		http.Error(w, errMobileProject.Error(), http.StatusForbidden)
 		return view, false, false
 	}
-	return view, record.Terminal, true
+	return view, terminal, true
 }
 
 // Session read protocol (GET /api/[mobile/]cli/sessions/{id}):

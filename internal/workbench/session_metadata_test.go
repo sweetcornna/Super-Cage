@@ -3,7 +3,6 @@ package workbench
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -118,28 +118,92 @@ func TestSessionArchiveWaitsForEnvironmentOperation(t *testing.T) {
 	}
 }
 
-func TestSessionArchiveDoesNotApplyCancelledRequest(t *testing.T) {
-	s, id, _ := metadataFixture(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.op.Lock()
-	done := make(chan error, 1)
-	go func() { done <- s.setSessionArchived(id, true, ctx) }()
-	select {
-	case err := <-done:
+func TestSessionCancellationLeavesQueueBeforeUnlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, id, project := metadataFixture(t)
+		newID := uuid.NewString()
+		s.op.Lock()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var pending []<-chan *httptest.ResponseRecorder
+		for path, body := range map[string]any{
+			"/api/terminals":                              terminalRequest{Kind: "shell"},
+			"/api/mobile/cli/sessions":                    map[string]string{"id": newID, "workspace": project},
+			"/api/terminals/fixture-terminal/metadata":    sessionMetadataInput{Pinned: new(true)},
+			"/api/cli/sessions/" + id + "/metadata":       sessionMetadataInput{Title: new("cancelled")},
+			"/api/mobile/cli/sessions/" + id + "/archive": struct{}{},
+		} {
+			done := startProjectOperationRequest(t, s, ctx, path, body)
+			assertProjectOperationWaiting(t, done)
+			pending = append(pending, done)
+		}
+		cancel()
+		for _, done := range pending {
+			if w := projectOperationResponse(t, done); !strings.Contains(w.Body.String(), context.Canceled.Error()) {
+				t.Fatalf("cancelled request: %d %s", w.Code, w.Body)
+			}
+		}
 		s.op.Unlock()
-		t.Fatalf("archive did not wait for the operation: %v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	cancel()
-	s.op.Unlock()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled archive: %v", err)
-	}
-	record, err := s.mobileCLI.record(s.profile, id)
-	if err != nil || record.Archived || len(s.terminals.snapshot()) != 1 {
-		t.Fatal("cancelled archive changed the session", record, err)
-	}
+		if _, err := os.Stat(mobileRecordPath(s.profile, newID)); !os.IsNotExist(err) {
+			t.Fatalf("cancelled request created a session: %v", err)
+		}
+		record, err := s.mobileCLI.record(s.profile, id)
+		if err != nil || record.Archived || record.MetadataSet || len(s.terminals.snapshot()) != 1 {
+			t.Fatal("cancelled request changed the session", record, err)
+		}
+	})
+}
+
+func TestSessionArchiveRespectsDesktopOpenedWhileWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, id, _ := metadataFixture(t)
+		record, err := s.mobileCLI.record(s.profile, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.Provider = codexProvider
+		if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+			t.Fatal(err)
+		}
+		s.op.Lock()
+		done := startProjectOperationRequest(t, s, t.Context(), "/api/mobile/cli/sessions/"+id+"/archive", struct{}{})
+		assertProjectOperationWaiting(t, done)
+		terminal := s.terminals.get(record.TerminalID)
+		terminal.mu.Lock()
+		terminal.kind, terminal.closed = "codex", false
+		terminal.mu.Unlock()
+		s.op.Unlock()
+		w := projectOperationResponse(t, done)
+		if w.Code != http.StatusConflict || s.terminals.boundCodex(id) != terminal {
+			t.Fatalf("phone archive: %d %s", w.Code, w.Body)
+		}
+	})
+}
+
+func TestSessionMetadataWaitsAndMergesLatestRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, id, _ := metadataFixture(t)
+		s.op.Lock()
+		done := startProjectOperationRequest(t, s, t.Context(), "/api/cli/sessions/"+id+"/metadata", sessionMetadataInput{Pinned: new(true)})
+		assertProjectOperationWaiting(t, done)
+		record, err := s.mobileCLI.record(s.profile, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record.CustomTitle = "renamed while waiting"
+		if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+			t.Fatal(err)
+		}
+		s.op.Unlock()
+		if w := projectOperationResponse(t, done); w.Code != 200 || !strings.Contains(w.Body.String(), record.CustomTitle) {
+			t.Fatalf("update after wait: %d %s", w.Code, w.Body)
+		}
+		var reloaded mobileCLIStore
+		got, err := reloaded.record(s.profile, id)
+		if err != nil || !got.Pinned || got.CustomTitle != record.CustomTitle {
+			t.Fatal("lost metadata after reload", got, err)
+		}
+	})
 }
 
 func metadataFixture(t *testing.T) (*Server, string, string) {
