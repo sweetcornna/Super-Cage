@@ -191,7 +191,7 @@ function SiteDetail({ site, session = "normal", settings, onSettings, onBack, on
   const [busy, setBusy] = useState(false), [confirm, setConfirm] = useState(false), [notice, setNotice] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    setError("");
+    setError(""); setDetail(null); setValue(null);
     data({ mode: "site", session, site, page, query }, controller.signal).then(setDetail)
       .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
@@ -270,14 +270,14 @@ function SiteList({ tabs, settings, onSettings, onOpen, onBack }) {
   const [selected, setSelected] = useState(() => new Set()), [confirm, setConfirm] = useState(false), [busy, setBusy] = useState(false), [notice, setNotice] = useState("");
   useEffect(() => {
     const controller = new AbortController();
+    setList(null); setError("");
     const timer = setTimeout(() => {
-      setError("");
       data({ mode: "sites", session, query, sort, page }, controller.signal).then(setList)
         .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
     }, query ? 180 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [session, query, sort, page, revision]);
-  useEffect(() => { setSelected(new Set()); setConfirm(false); }, [session]);
+  useEffect(() => { setSelected(new Set()); setConfirm(false); setNotice(""); }, [session]);
   const choose = site => setSelected(previous => { const next = new Set(previous); next.has(site) ? next.delete(site) : next.add(site); return next; });
   const clearSelected = async () => {
     setBusy(true); setError("");
@@ -291,7 +291,7 @@ function SiteList({ tabs, settings, onSettings, onOpen, onBack }) {
     <header className="bd-view-head">
       {onBack && <button className="icon-button" aria-label="返回隐私与网站数据" onClick={onBack}><ArrowLeft size={16} /></button>}
       <div className="bd-view-title"><h3>网站数据</h3><p>{list ? `${formatCount(list.total)} 个网站 · 共 ${formatBytes(list.bytes)}` : "正在统计…"}</p></div>
-      {(canPrivate || session === "private") && <InlineSelect aria-label="网站数据浏览会话" value={session} onValueChange={next => { setSession(next); setPage(0); }}>
+      {(canPrivate || session === "private") && <InlineSelect aria-label="网站数据浏览会话" disabled={busy} value={session} onValueChange={next => { setSession(next); setPage(0); }}>
         <option value="normal">普通会话</option><option value="private" disabled={!canPrivate}>无痕会话</option></InlineSelect>}
       <button className="icon-button" aria-label="重新统计网站数据" disabled={busy} onClick={() => setRevision(revision + 1)}><RefreshCw size={15} /></button>
     </header>
@@ -309,11 +309,11 @@ function SiteList({ tabs, settings, onSettings, onOpen, onBack }) {
     {error && <p className="error-message" role="alert">{error}</p>}
     {!list ? <p className="bd-loading">正在统计网站数据…</p> : list.sites.length === 0 ? <EmptyState compact drawing="folder" title={query ? "没有匹配的网站" : session === "private" ? "无痕会话没有网站数据" : "还没有网站数据"}>{query ? "换个关键词试试。" : "访问网站后，它们保存的 Cookie 和存储会显示在这里。"}</EmptyState> :
       <>
-        <div className="bd-list-head"><label className="check-line"><input type="checkbox" aria-label="选择本页全部网站" checked={allOnPage} onChange={() => setSelected(previous => { const next = new Set(previous); for (const item of list.sites) allOnPage ? next.delete(item.site) : next.add(item.site); return next; })} /><span>网站</span></label><span>Cookie</span><span>占用</span></div>
+        <div className="bd-list-head"><label className="check-line"><input type="checkbox" aria-label="选择本页全部网站" disabled={busy || confirm} checked={allOnPage} onChange={() => setSelected(previous => { const next = new Set(previous); for (const item of list.sites) allOnPage ? next.delete(item.site) : next.add(item.site); return next; })} /><span>网站</span></label><span>Cookie</span><span>占用</span></div>
         <ul className="list bd-site-rows">{list.sites.map(item => {
           const kept = session === "normal" && keptBy(item.site, settings?.keep);
           return <li key={item.site} className="list-row bd-site-row">
-            <input type="checkbox" aria-label={`选择 ${item.site}`} checked={selected.has(item.site)} onChange={() => choose(item.site)} />
+            <input type="checkbox" aria-label={`选择 ${item.site}`} disabled={busy || confirm} checked={selected.has(item.site)} onChange={() => choose(item.site)} />
             <button className="bd-site-open" onClick={() => onOpen(item.site, session)} aria-label={`${item.site} 详情`}>
               <span className="list-row-text"><span className="list-row-title">{item.site}{item.protected && <span className="chip">内置</span>}{kept && <span className="chip ok">保持登录</span>}</span>
                 <span className="list-row-meta">{[item.origins > 1 ? `${item.origins} 个地址` : "", relativeVisit(item.last)].filter(Boolean).join(" · ") || "没有访问记录"}</span></span>
@@ -332,20 +332,27 @@ const historyCap = 1000;
 function HistoryView({ onOpenPage, onBack }) {
   const [query, setQuery] = useState(""), [items, setItems] = useState(null), [next, setNext] = useState(0);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0), [confirm, setConfirm] = useState(null);
-  const generation = useRef(0);
+  const search = useRef(null);
   useEffect(() => {
-    const version = ++generation.current, controller = new AbortController();
+    const controller = new AbortController();
+    search.current = controller;
+    setItems(null); setNext(0); setError(""); setConfirm(null);
     const timer = setTimeout(() => {
-      setError("");
-      data({ mode: "history", query, limit: 100 }, controller.signal).then(result => { if (version === generation.current) { setItems(result.items); setNext(result.next); } })
+      data({ mode: "history", query, limit: 100 }, controller.signal).then(result => { setItems(result.items); setNext(result.next); })
         .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
     }, query ? 200 : 0);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [query, revision]);
   const more = async () => {
-    setBusy(true);
-    try { const result = await data({ mode: "history", query, before: next, limit: 100 }); setItems(previous => [...previous, ...result.items].slice(0, historyCap)); setNext(items.length + result.items.length >= historyCap ? 0 : result.next); }
-    catch (failure) { setError(failure.message); } finally { setBusy(false); }
+    const { signal } = search.current;
+    setBusy(true); setError("");
+    try {
+      const result = await data({ mode: "history", query, before: next, limit: 100 }, signal);
+      const page = items.concat(result.items).slice(0, historyCap);
+      setItems(page);
+      setNext(page.length === historyCap ? 0 : result.next);
+    } catch (failure) { if (!signal.aborted) setError(failure.message); }
+    finally { setBusy(false); }
   };
   const remove = async input => {
     setBusy(true); setError("");
@@ -357,8 +364,9 @@ function HistoryView({ onOpenPage, onBack }) {
   const open = async item => {
     if (!item.truncated) return onOpenPage?.({ url: item.url });
     setError("");
-    try { onOpenPage?.({ url: (await data({ mode: "history-url", id: item.id, time: item.time })).url }); }
-    catch (failure) { setError(failure.message); }
+    const { signal } = search.current;
+    try { onOpenPage?.({ url: (await data({ mode: "history-url", id: item.id, time: item.time }, signal)).url }); }
+    catch (failure) { if (!signal.aborted) setError(failure.message); }
   };
   const groups = useMemo(() => groupByDay(items || []), [items]);
   return <section className="bd-history" aria-label="浏览记录">
@@ -602,7 +610,7 @@ export default function BrowserDataApp({ request, onClose, tabs = [], onInternal
   if (request.view === "site") return available && (siteOfURL(tab?.url) || !available.available) && !(request.fallback && !available.available) ? <SiteDialog tab={tab} onClose={onClose} /> : null;
   if (!available?.available) return null;
   if (request.view === "clear") return <ClearDialog tab={tab} tabs={tabs} preset={request.preset} onClose={onClose} onInternal={onInternal} onVault={onVault} />;
-  if (request.view === "popover" && siteOfURL(tab?.url)) return <SitePopover tab={tab} anchor={request.anchor} onClose={onClose} />;
+  if (request.view === "popover" && siteOfURL(tab?.url)) return <SitePopover key={tab.id + siteOfURL(tab.url)} tab={tab} anchor={request.anchor} onClose={onClose} />;
   if (request.view === "reset") return <ResetDialog onClose={onClose} />;
   return null;
 }

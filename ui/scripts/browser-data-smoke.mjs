@@ -205,7 +205,10 @@ try {
   await history.locator(".bd-day").first().waitFor();
   check("history is grouped by day", (await history.locator(".bd-day-head h4").first().textContent()).startsWith("今天"));
   await shot("history-1440-light");
+  await history.getByRole("button", {name:"删除这一天"}).first().click();
+  await history.locator(".bd-confirm").waitFor();
   await history.getByRole("textbox", { name: "搜索浏览记录" }).fill("s6.localhost");
+  await history.locator(".bd-confirm").waitFor({state:"detached"});
   await page.waitForFunction(() => { const rows = [...document.querySelectorAll(".bd-history-row")]; return rows.length >= 1 && rows.every(row => row.textContent.includes("s6.localhost")); });
   await history.locator(".bd-history-row").first().getByRole("button", { name: /的记录$/ }).click();
   await history.getByText("没有匹配的记录").waitFor();
