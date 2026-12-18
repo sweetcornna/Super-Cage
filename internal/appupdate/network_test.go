@@ -97,7 +97,10 @@ func TestUpdateTransportFallsBackOnlyOnConnectionFailure(t *testing.T) {
 	}
 	client := updateHTTPClient(tr)
 	defer client.CloseIdleConnections()
+	closed := make(chan struct{})
+	go func() { client.CloseIdleConnections(); close(closed) }()
 	got := checkAbout(context.Background(), client, version.Build{Version: "0.1.0"})
+	<-closed
 	if fallbacks.Load() != 1 || got.Source.Status != "unknown" || got.Release.Status != "available" {
 		t.Fatalf("fallbacks=%d result=%+v", fallbacks.Load(), got)
 	}

@@ -67,36 +67,17 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 	}
 	record := gateRecord{Socket: socket, Token: hex.EncodeToString(token[:]), RunID: gate.Status().RunID}
 	data, _ := json.Marshal(record)
-	temporary, err := os.CreateTemp(instanceDir, ".gate-*")
-	if err != nil {
+	if err = host.WritePrivateFile(filepath.Join(instanceDir, gateRecordName), data); err != nil {
 		listener.Close()
 		os.RemoveAll(dir)
 		return nil, err
 	}
-	defer os.Remove(temporary.Name())
-	if err = host.ProtectFile(temporary.Name()); err != nil {
-		temporary.Close()
-		listener.Close()
-		os.RemoveAll(dir)
-		return nil, err
-	}
-	_, err = temporary.Write(data)
-	if closeErr := temporary.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(temporary.Name(), filepath.Join(instanceDir, gateRecordName))
-	}
-	if err != nil {
-		listener.Close()
-		os.RemoveAll(dir)
-		return nil, err
-	}
+	ctx, cancel := context.WithCancel(context.Background())
 	server := &http.Server{ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		if r.Host != "cage" || r.Header.Get("Origin") != "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+record.Token)) != 1 {
+		if r.Host != "cage" || len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Authorization")) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+record.Token)) != 1 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -105,7 +86,7 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 			var command gateCommand
 			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 			decoder.DisallowUnknownFields()
-			if decoder.Decode(&command) != nil {
+			if decoder.Decode(&command) != nil || decoder.Decode(new(any)) != io.EOF {
 				w.WriteHeader(400)
 				return
 			}
@@ -118,8 +99,13 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 				// Keep the wire/storage limit without splitting a UTF-8 character.
 				command.Reason = gateCloseReason(command.Reason)
 			}
+			var cfg Config
 			if command.Action == "check" || command.Action == "grant" || command.Action == "renew" || command.Action == "proxy-revision" {
-				cfg, e := Load(configPath)
+				var e error
+				cfg, e = Load(configPath)
+				if e == nil && command.Action != "proxy-revision" && !gate.matchesConfiguration(cfg) {
+					e = errors.New("配置已变更，请重启环境并重新检测")
+				}
 				if e == nil {
 					e = cfg.RequireManagedProxy(filepath.Dir(configPath))
 				}
@@ -132,17 +118,14 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 			}
 			switch command.Action {
 			case "proxy-revision":
-				cfg, e := Load(configPath)
-				if e != nil {
-					operationError = e
+				operationError = gate.SyncProxyRevision(cfg)
+				if operationError == nil {
+					operationError = cfg.RecordRunningAt(instanceDir)
 				} else {
-					operationError = gate.SyncProxyRevision(cfg)
-					if operationError == nil {
-						operationError = cfg.RecordRunningAt(instanceDir)
-					}
+					gate.Close("配置已变更，请重启环境并重新检测")
 				}
 			case "check":
-				operationError = gate.BeginCheck()
+				operationError = gate.beginCheck(ctx)
 			case "fault":
 				operationError = gate.SetFault(command.Fault)
 			case "grant":
@@ -170,7 +153,6 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 		}
 		_ = json.NewEncoder(w).Encode(gate.Status())
 	})
-	ctx, cancel := context.WithCancel(context.Background())
 	var once sync.Once
 	stop := func() {
 		once.Do(func() { cancel(); gate.Close("网络控制服务已停止"); _ = server.Close(); _ = os.RemoveAll(dir) })
@@ -188,7 +170,7 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 				if err == nil {
 					err = cfg.RequireManagedProxy(filepath.Dir(configPath))
 				}
-				if err != nil || cfg.Fingerprint() != gate.Status().Configuration {
+				if err != nil || !gate.matchesConfiguration(cfg) {
 					gate.Close("配置已变更或无法读取，请重启环境并重新检测")
 				}
 			}
@@ -201,13 +183,15 @@ type GateClient struct{ record gateRecord }
 
 func OpenGateClient(instanceDir string) (*GateClient, error) {
 	path := filepath.Join(instanceDir, gateRecordName)
-	if err := host.CheckPrivateFile(path); err != nil {
+	file, err := host.OpenPrivateFile(path)
+	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("网络门槛控制记录不存在：%w", os.ErrNotExist)
 		}
 		return nil, errors.New("网络门槛控制记录不可用，请停止并重启环境")
 	}
-	data, err := os.ReadFile(path)
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
 	if err != nil || len(data) > 4096 {
 		return nil, errors.New("网络门槛控制记录不可读")
 	}
@@ -256,7 +240,8 @@ func (c *GateClient) request(ctx context.Context, command *gateCommand) (GateSta
 		}
 		return state, errors.New(message.Error)
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&state) != nil || state.RunID != c.record.RunID || state.Policy != SafetyPolicyVersion {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (128<<10)+1))
+	if err != nil || len(data) > 128<<10 || json.Unmarshal(data, &state) != nil || state.RunID != c.record.RunID || state.Policy != SafetyPolicyVersion {
 		return GateStatus{}, errors.New("网络门槛状态不属于当前运行实例")
 	}
 	state.deadline = state.localDeadline(sent)

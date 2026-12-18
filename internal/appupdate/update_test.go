@@ -92,6 +92,7 @@ func TestRejectReleaseAssetOutsideRepositoryOrOversize(t *testing.T) {
 		func(r *release) { r.Tag = "v../../malicious" },
 		func(r *release) { r.Draft = true },
 		func(r *release) { r.Assets[0].Digest = "" },
+		func(r *release) { r.Assets[0].Digest = "sha256:invalid" },
 	} {
 		r := fixtureRelease("0.2.0", false)
 		mutate(&r)
@@ -101,7 +102,7 @@ func TestRejectReleaseAssetOutsideRepositoryOrOversize(t *testing.T) {
 	}
 }
 func TestRedirectPolicyRejectsCredentialsAndHostLookalikes(t *testing.T) {
-	for _, raw := range []string{"http://github.com/" + repository + "/releases/download/v1/a", "https://github.com.evil.example/a", "https://github.com@evil.example/a", "https://github.com:8443/" + repository + "/releases/download/v1/a", "https://evil.githubusercontent.com/a", "https://release-assets.githubusercontent.com.evil.example/a", "file:///tmp/Cage.app"} {
+	for _, raw := range []string{"http://github.com/" + repository + "/releases/download/v1/a", "https://github.com.evil.example/a", "https://github.com@evil.example/a", "https://github.com:8443/" + repository + "/releases/download/v1/a", "https://github.com/" + repository + "/releases/download/v1/..", "https://github.com/" + repository + "/releases/download/v1%2Fa", "https://evil.githubusercontent.com/a", "https://release-assets.githubusercontent.com.evil.example/a", "file:///tmp/Cage.app"} {
 		u, _ := url.Parse(raw)
 		if allowedURL(u, true) {
 			t.Fatal("accepted", raw)

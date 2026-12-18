@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/sylvinus/agent-vm/internal/guestprofile"
 )
 
 func TestConfigChangeRequiresStop(t *testing.T) {
@@ -83,5 +85,27 @@ func TestRunningRecordRejectsUnreadableStartTime(t *testing.T) {
 	}
 	if !ProcessStartMatches(gone, "") {
 		t.Fatal("a legacy record without a start time lost its PID-only check")
+	}
+}
+
+func TestRunningRecordBindsGuestInLiteralDirectory(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state[1]")
+	if err := os.MkdirAll(filepath.Join(state, "lima", "test"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := DefaultConfig()
+	c.GuestProfile = &guestprofile.Profile{Version: 1}
+	if err := c.RecordRunning(state, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckRunning(state); err != nil {
+		t.Fatal(err)
+	}
+	c.GuestProfile.Hostname = "other"
+	if err := c.CheckRunning(state); err == nil {
+		t.Fatal("ignored a changed guest profile")
+	}
+	if err := c.RecordRunning(state, ".."); err == nil {
+		t.Fatal("allowed a running record outside the instance")
 	}
 }

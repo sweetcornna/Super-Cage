@@ -22,6 +22,8 @@ import "./super.css";
 import { IconHints } from "../icon-hints.jsx";
 import { deviceMode, edgeSwipe, openExternal, overlayPop, useDocked, useWebTenant, webPhone, writeRoute } from "./web-shell.mjs";
 import { afterOutcome, HOLD_SECONDS, initialPoll, MIN_SPACING_MS, pollQuery, requestDeadline, requestDeadlineMs } from "../session-poll.mjs";
+import { copyReply } from "./copy.mjs";
+import { mergeCatalog } from "./catalog.mjs";
 import { keepSame } from "../poll-state.mjs";
 import { MessageBody, ToolActivity, TranscriptContext } from "./transcript";
 import { TaskCount, TaskSheet, TaskStrip } from "./task-views";
@@ -77,6 +79,7 @@ function App() {
   const [gate, setGate] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [visible, setVisible] = useState(!document.hidden);
+  const [startError, setStartError] = useState("");
   const [creating, setCreating] = useState(false);
   const [sessionAction, setSessionAction] = useState(null);
   const [earlierSession, setEarlierSession] = useState(null);
@@ -123,7 +126,7 @@ function App() {
       writeRoute(next, false);
       setCurrent(next);
     }
-    setGate(error.message); setCatalog(null); setError("");
+    setGate(error.message); setStartError(""); setCatalog(null); setError("");
   }, []);
   useEffect(() => {
     const goBack = () => { if (overlayPop()) return; openBrowserRequest.current = null; pageGeneration.current++; setCurrent(route()); setDrawer(false); setError(""); };
@@ -174,7 +177,7 @@ function App() {
         if (list) {
           for (const session of list.sessions || []) archivedSessions.current.delete(session.id);
           sessionHold.supported = Boolean(list.revision);
-          setCatalog({ ...info, sessions: (list.sessions || []).map(session => list.notice ? {...session, active:false} : session) }); setGate(""); setError(list.notice || "");
+          setCatalog(previous => mergeCatalog(previous, info, list)); setGate(""); setError(list.notice || "");
           outcome = { status: 200, revision: list.revision };
         } else {
           // Unchanged: keep the rows; the projects may still have moved.
@@ -182,7 +185,7 @@ function App() {
           outcome = { status: 204 };
         }
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || expectedAccess !== accessGeneration.current || expectedCatalog !== catalogGeneration.current) return;
         if (accessDenied(error)) { restricted(error); return; }
         if (wait && (error.status === 400 || error.status === 404)) {
           sessionHold.supported = false;
@@ -197,16 +200,17 @@ function App() {
       }
       const step = afterOutcome(poll, outcome, { started, ended: Date.now(), wait, interval: 5000 });
       poll = step.poll;
-      if (!controller.signal.aborted && (drawer || current.tool !== "code" || !current.session)) timer = setTimeout(load, step.delay);
+      if (!controller.signal.aborted && (drawer || docked || current.tool !== "code" || !current.session)) timer = setTimeout(load, step.delay);
     };
     void load();
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [refresh, visible, restricted, current.session, current.tool, drawer]);
+  }, [refresh, visible, restricted, current.session, current.tool, drawer, docked]);
   const envActive = drawer || current.tool === "environment" || (current.tool === "code" && !current.session);
   const env = useEnvironment({ active: phoneWorkspace && envActive && !gate, visible, onDenied: restricted });
   const envTone = env.status ? environmentSummary(env.status).tone : "";
   const navigate = (next, push) => {
     pageGeneration.current++;
+    setStartError("");
     writeRoute(next, push);
     setCurrent(next);
   };
@@ -262,7 +266,7 @@ function App() {
   };
   const start = async (target, first) => {
     if (!target || createBusy.current || !catalog.ready) return;
-    createBusy.current = true; setCreating(true); setError("");
+    createBusy.current = true; setCreating(true); setError(""); setStartError("");
     const generation = pageGeneration.current;
     try {
       const kind = first?.provider === "codex" ? "codex" : "claude";
@@ -280,7 +284,9 @@ function App() {
     } catch (error) {
       if (generation !== pageGeneration.current) return;
       if (error.status && error.status < 500) createRequest.current = null;
-      if (accessDenied(error)) restricted(error); else setError(error.message);
+      if (accessDenied(error)) restricted(error);
+      else if (first) setStartError(error.message);
+      else setError(error.message);
     } finally { createBusy.current = false; setCreating(false); }
   };
   const page = pageGeneration.current;
@@ -293,6 +299,7 @@ function App() {
     }
     setDrawer(false);
   };
+  const openChatLink = useCallback(url => openWeb(url, next => selectTool("browser", true, next)), [openWeb, current]);
   const goTool = (tool, fields = {}, push = true) => {
     browserControls.current?.close();
     navigate({tool, displayID:"", project:current.project, session:"", terminal:"", path:"", ...fields}, push);
@@ -373,10 +380,10 @@ function App() {
           onBrowse={(folder, path, push) => goTool("files", {project:project.path, folder, path}, push)} />
       : session
         ? <Chat key={session} id={session} drafts={drafts.current} ready={catalog.ready} visible={visible} refresh={refresh} titleSlot={titleSlot} catalog={catalog}
-          onOpenWeb={url => openWeb(url, next => selectTool("browser", true, next))} onDenied={restricted} onMissing={missingSession} onSnapshot={updateSession} onBack={phoneWorkspace ? undefined : () => open(current.project)} />
+          onOpenWeb={openChatLink} onDenied={restricted} onMissing={missingSession} onSnapshot={updateSession} onBack={phoneWorkspace ? undefined : () => open(current.project)} />
       : phoneWorkspace
         ? <Home catalog={catalog} project={project} onProject={path => open(path)} provider={provider} onProvider={setProvider}
-          creating={creating} onStart={({project:target, provider:kind, text}) => start(target, {provider:kind, text})}
+          creating={creating} startError={startError} onStart={({project:target, provider:kind, text}) => start(target, {provider:kind, text})}
           onSession={(path, id) => open(path, id, true)} onTool={chooseTool} environment={env.status}
           onEnvironment={() => goTool("environment")} serverVM={serverVM} />
         : <section className="page-scroll">{error && <Notice onRetry={refreshAll}>{error}</Notice>}{codeNavigation}</section>}
@@ -427,6 +434,7 @@ function Chat({ id, drafts, ready, visible, refresh, onOpenWeb, onDenied, onMiss
   const codex = session?.provider === "codex";
   const assistant = codex ? "Codex" : "Claude Code";
   const attachments = useAttachments(session?.workspace || "");
+  const clearAttachments = attachments.clear;
   const autoSend = useRef(!!drafts.get(id)?.auto);
   const [away, setAway] = useState(false);
   useEffect(() => {
@@ -438,14 +446,14 @@ function Chat({ id, drafts, ready, visible, refresh, onOpenWeb, onDenied, onMiss
     const current = latest.current;
     if (current && snapshot.generation !== current.generation && expectedGeneration !== current.generation) return;
     if (submission.current && (snapshot.acknowledged_request_id === submission.current.request_id || snapshot.turns?.some((turn) => turn.id === submission.current.request_id))) {
-      drafts.delete(id); submission.current = null; setUncertain(false); setDraft(""); setActionError(""); setSendProgress("");
+      clearAttachments(snapshot.workspace); drafts.delete(id); submission.current = null; setUncertain(false); setDraft(""); setActionError(""); setSendProgress("");
     }
     if (current && snapshot.generation === current.generation && snapshot.revision < current.revision) return;
     latest.current = snapshot; setSession(snapshot); onSnapshot(snapshot);
     const pending = snapshot.turns?.at(-1)?.approval?.id;
     if (checkApproval.current && pending !== checkApproval.current.id) checkApproval.current = null;
     setApprovalFeedback((old) => old?.id === pending ? old : null);
-  }, [id, drafts, onSnapshot]);
+  }, [id, drafts, onSnapshot, clearAttachments]);
   const fetchSession = useCallback(async (signal, incremental) => {
     const checking = checkApproval.current;
     const generation = latest.current?.generation;
@@ -582,7 +590,6 @@ function Chat({ id, drafts, ready, visible, refresh, onOpenWeb, onDenied, onMiss
       const generation = latest.current?.generation;
       if (!submission.current) {
         submission.current = { request_id: crypto.randomUUID(), text: (draft.trim() || "请查看附件。") + attachments.suffix() };
-        attachments.clear();
       }
       drafts.set(id, {text:draft, pending:submission.current});
       const snapshot = await request(sessionPath(id) + "/messages", { body: submission.current });
@@ -616,8 +623,8 @@ function Chat({ id, drafts, ready, visible, refresh, onOpenWeb, onDenied, onMiss
       else { setActionError(error.message); setReload((n) => n + 1); }
     } finally { actionBusy.current = false; if (live.current) setBusy(false); }
   };
-  const retry = () => { readFailures.current = 0; setReadError(""); setConnectionError(""); setReload((n) => n + 1); };
-  const decide = async (turnId, approvalId, allow) => {
+  const retry = useCallback(() => { readFailures.current = 0; setReadError(""); setConnectionError(""); setReload((n) => n + 1); }, []);
+  const decide = useCallback(async (turnId, approvalId, allow) => {
     const turn = latest.current?.turns?.at(-1);
     if (actionBusy.current || checkApproval.current?.id === approvalId || turn?.id !== turnId || turn?.status !== "running" || turn.approval?.id !== approvalId) return;
     actionBusy.current = true; setBusy(true); setApprovalFeedback(null); haptic(allow ? "success" : "light");
@@ -632,7 +639,7 @@ function Chat({ id, drafts, ready, visible, refresh, onOpenWeb, onDenied, onMiss
         checkApproval.current = checking; setApprovalFeedback(checking); retry();
       }
     } finally { actionBusy.current = false; if (live.current) setBusy(false); }
-  };
+  }, [id, accept, onDenied, retry]);
   return <>
     {titleSlot ? createPortal(<span className="topbar-title-text chat-title"><span className="chat-title-name">{session?.title || assistant + " 会话"}</span>
       {session && <Status value={last?.status} awaitingApproval={last?.status === "running" && last.approval}><TaskCount session={session} /></Status>}</span>, titleSlot)
@@ -655,22 +662,9 @@ function Chat({ id, drafts, ready, visible, refresh, onOpenWeb, onDenied, onMiss
       {!session && !readError && <Empty icon={LoaderCircle} title="正在读取会话…" />}
       {session && <p className="chat-meta"><ProviderBadge provider={session.provider} />{session.workspace}</p>}
       {session && !session.turns?.length && <div className="empty-art"><Doodle name="chat" className="empty-doodle" /><p>{draft.trim() && autoSend.current ? "正在连接 " + assistant + "，连接后自动发送…" : "发送第一条消息，" + assistant + " 会在这个项目里处理。"}</p></div>}
-      <TranscriptContext.Provider value={transcriptContext}>{session?.turns?.map((turn) => <React.Fragment key={turn.id}>
-        <article className="message user" aria-label="你的消息"><MessageBody text={turn.prompt} /></article>
-        <article className="message" aria-label="回复">
-          <ToolActivity tools={turn.tools} onTasks={() => setTasksOpen(true)} />
-          {turn.text && <MessageBody text={turn.text} />}
-          {turn.truncated && <p className="note">本轮输出超过记录上限，仅显示已保存的部分。</p>}
-          {!turn.text && !turn.approval && active(turn.status) && <Thinking />}
-          {turn.id === last.id && turn.status === "running" && turn.approval?.id && <Approval
-            key={turn.approval.id} approval={turn.approval} busy={busy} feedback={approvalFeedback?.id === turn.approval.id ? approvalFeedback : null}
-            onDecide={(allow) => decide(turn.id, turn.approval.id, allow)} />}
-          {turn.error && <div className="turn-error">{turn.error}</div>}
-          {turn.denied_tools?.length > 0 && <div className="turn-tools">以下工具需要授权，本次调用已拒绝。<span>{turn.denied_tools.join("、")}</span></div>}
-          {["failed", "interrupted", "stopped"].includes(turn.status) && <p className="note">{labels[turn.status]}</p>}
-          {turn.text && !active(turn.status) && <MessageActions text={turn.text} />}
-        </article>
-      </React.Fragment>)}</TranscriptContext.Provider>
+      <TranscriptContext.Provider value={transcriptContext}>
+        <Conversation turns={session?.turns} busy={busy} approvalFeedback={approvalFeedback} decide={decide} setTasksOpen={setTasksOpen} />
+      </TranscriptContext.Provider>
     </section>
     <div className="compose">
       <TaskStrip session={session} onOpen={() => setTasksOpen(true)} />
@@ -681,29 +675,56 @@ function Chat({ id, drafts, ready, visible, refresh, onOpenWeb, onDenied, onMiss
         disabled={!session || session.single_turn || !ready || uncertain || busy}
         onChange={(value) => { if (value) drafts.set(id, {text:value}); else drafts.delete(id); setDraft(value); }}
         onSubmit={() => void send()} running={running} stopping={last?.status === "stopping"} onStop={stop} busy={busy}
-        canSend={!(busy || confirming || !!readProgress || !!readError || !ready || !session || session.single_turn || session.can_send === false || attachments.uploading || (!draft.trim() && !attachments.items.some(item => item.status === "done")))} />
+        canSend={!(busy || uncertain || confirming || !!readProgress || !!readError || !ready || !session || session.single_turn || session.can_send === false || attachments.uploading || (!draft.trim() && !attachments.items.some(item => item.status === "done")))} />
     </div>
     {tasksOpen && <TaskSheet session={session} onClose={() => setTasksOpen(false)} />}
     {earlierOpen && session && <EarlierSheet session={session} onClose={() => setEarlierOpen(false)} />}
   </>;
 }
 
+// Draft keystrokes and attachment progress leave the transcript untouched.
+const Conversation = React.memo(function Conversation({ turns, busy, approvalFeedback, decide, setTasksOpen }) {
+  const last = turns?.at(-1);
+  return (
+    <>{turns?.map((turn) => <React.Fragment key={turn.id}>
+      <article className="message user" aria-label="你的消息"><MessageBody text={turn.prompt} /></article>
+      <article className="message" aria-label="回复">
+        <ToolActivity tools={turn.tools} onTasks={() => setTasksOpen(true)} />
+        {turn.text && <MessageBody text={turn.text} />}
+        {turn.truncated && <p className="note">本轮输出超过记录上限，仅显示已保存的部分。</p>}
+        {!turn.text && !turn.approval && active(turn.status) && <Thinking />}
+        {turn.id === last.id && turn.status === "running" && turn.approval?.id && <Approval
+          key={turn.approval.id} approval={turn.approval} busy={busy} feedback={approvalFeedback?.id === turn.approval.id ? approvalFeedback : null}
+          onDecide={(allow) => decide(turn.id, turn.approval.id, allow)} />}
+        {turn.error && <div className="turn-error">{turn.error}</div>}
+        {turn.denied_tools?.length > 0 && <div className="turn-tools">以下工具需要授权，本次调用已拒绝。<span>{turn.denied_tools.join("、")}</span></div>}
+        {["failed", "interrupted", "stopped"].includes(turn.status) && <p className="note">{labels[turn.status]}</p>}
+        {turn.text && !active(turn.status) && <MessageActions text={turn.text} />}
+      </article>
+    </React.Fragment>)}</>
+  );
+});
+
 function Thinking() {
   return <p className="thinking" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6c.7 4.6 2.6 6.6 7.2 7.4-4.6.8-6.5 2.8-7.2 7.5-.7-4.7-2.7-6.7-7.4-7.5 4.7-.8 6.7-2.8 7.4-7.4z" /></svg>正在思考…</p>;
 }
 
 function MessageActions({ text }) {
-  const [copied, setCopied] = useState(false);
+  const [status, setStatus] = useState("");
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const copy = async () => {
-    try { await navigator.clipboard.writeText(text); }
-    catch {
-      const area = Object.assign(document.createElement("textarea"), { value: text });
-      area.style.cssText = "position:fixed;opacity:0"; document.body.append(area); area.select();
-      document.execCommand("copy"); area.remove();
-    }
-    haptic("light"); setCopied(true); setTimeout(() => setCopied(false), 1600);
+    const ok = await copyReply(text);
+    clearTimeout(timer.current);
+    if (!ok) { setStatus("复制失败，请选中文字手动复制。"); return; }
+    haptic("light"); setStatus("已复制");
+    timer.current = setTimeout(() => setStatus(""), 1600);
   };
-  return <div className="message-actions"><button type="button" aria-label={copied ? "已复制" : "复制回复"} onClick={copy}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制" : "复制"}</button></div>;
+  const copied = status === "已复制";
+  return <div className="message-actions">
+    <button type="button" aria-label={copied ? "已复制" : "复制回复"} onClick={copy}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制" : "复制"}</button>
+    {status && !copied && <span role="alert">{status}</span>}
+  </div>;
 }
 
 function Approval({ approval, busy, feedback, onDecide }) {

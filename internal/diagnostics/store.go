@@ -2,6 +2,7 @@ package diagnostics
 
 import (
 	"bufio"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -199,7 +200,7 @@ func (s *Store) appendEvents(events []Event) error {
 		// Redact before bounding; partial secrets must not reach disk.
 		event.Message = Redact(event.Message)
 		if len(event.Message) > MaxMessage {
-			event.Message = event.Message[:MaxMessage] + " [truncated]"
+			event.Message = strings.ToValidUTF8(event.Message[:MaxMessage], "") + " [truncated]"
 		}
 		event.Source = Redact(event.Source)
 		if len(event.Source) > 64 {
@@ -267,7 +268,7 @@ func (s *Store) appendEvents(events []Event) error {
 					}
 					f = nil
 				}
-				next := filepath.Join(s.dir, fmt.Sprintf("events-%d-%d.jsonl", s.now().UnixNano(), os.Getpid()))
+				next := filepath.Join(s.dir, fmt.Sprintf("events-%d-%s.jsonl", s.now().UnixNano(), rand.Text()))
 				if err := os.Rename(path, next); err != nil {
 					return err
 				}

@@ -279,7 +279,7 @@ func (s *Server) mobileCloseTerminal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errCodexDesktopTerminal.Error(), http.StatusConflict)
 		return
 	}
-	if err := s.closeTerminalID(session.id); err != nil {
+	if err := s.closeTerminalID(r.Context(), session.id); err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}

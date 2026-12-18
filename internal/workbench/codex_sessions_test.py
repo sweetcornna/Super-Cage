@@ -114,7 +114,7 @@ class CodexSessionTests(unittest.TestCase):
     def stop_runs(self):
         for path in sessions.ROOT.glob("*/state.json"):
             run = sessions.read_json(path, {}).get("run") or {}
-            if sessions.alive(run):
+            if run.get("pid") != os.getpid() and sessions.alive(run):
                 try:
                     os.killpg(run["pid"], 9)
                 except OSError:
@@ -191,6 +191,36 @@ class CodexSessionTests(unittest.TestCase):
         path.rename(path.with_name(path.name.replace(thread, other)))
         self.assertFalse(sessions.view({"thread": thread})["history_found"])
         self.assertFalse(sessions.view({"thread": other})["history_found"])
+
+    def test_repeated_prompt_after_abort_and_unmatched_receipts(self):
+        thread, path = self.rollout([
+            record("event_msg", {"type": "user_message", "message": "retry"}),
+            record("event_msg", {"type": "turn_aborted"}),
+            record("response_item", {"type": "message", "role": "user", "content": "retry"}),
+        ])
+        connection = str(uuid.uuid4())
+        with sessions.state_file(connection) as state:
+            state.update(thread_id=thread, sent=[{"id": str(uuid.uuid4()), "key": sessions.prompt_key(text),
+                                                  "text": text, "offset": path.stat().st_size} for text in ("later", "again")])
+        turns = sessions.view({"thread": thread, "connection": connection})["turns"]
+        self.assertEqual([turn["prompt"] for turn in turns], ["retry", "retry", "later", "again"])
+        self.assertEqual(turns[0]["status"], "stopped")
+        self.assertEqual([turn["status"] for turn in turns[-2:]], ["interrupted", "interrupted"])
+
+    def test_replaced_rollout_and_linked_date_folder(self):
+        thread, path = self.rollout(self.turn_rows("first", "ok"))
+        query = {"accounts": ["default"], "workspaces": [str(self.project)]}
+        self.assertEqual(sessions.discover(query)[0]["title"], "first")
+        replacement = self.home / "replacement"
+        replacement.write_text(path.read_text().replace("first", "other"))
+        replacement.replace(path)
+        self.assertEqual(sessions.discover(query)[0]["title"], "other")
+        outside = self.home / "outside"
+        path.parent.rename(outside)
+        path.parent.symlink_to(outside, target_is_directory=True)
+        self.assertEqual(sessions.discover(query), [])
+        self.assertIsNone(sessions.find_rollout(self.home / ".codex", thread))
+        self.assertFalse(sessions.view({"thread": thread})["history_found"])
 
     def test_tail_is_bounded_and_history_is_trimmed(self):
         rows = []

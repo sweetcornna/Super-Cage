@@ -40,7 +40,8 @@ class DiscoveryTests(unittest.TestCase):
         claude.write_text("#!/bin/sh\necho run >> %s\ncat %s\n" % (self.runs, self.agents))
         claude.chmod(0o700)
         env = {**os.environ, "HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(self.config), "PATH": str(self.bin) + ":/usr/bin:/bin"}
-        environment = patch.dict(os.environ, env)
+        env.pop("CODEX_HOME", None)
+        environment = patch.dict(os.environ, env, clear=True)
         environment.start()
         self.addCleanup(environment.stop)
         self.root = self.home / ".local/share/cage/cli-channels"
@@ -452,6 +453,27 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(view, self.plain.view(self.config, self.session))
         found, _ = self.discovery.discover(self.request)
         self.assertEqual(found, [dict(item, has_history=item.get("has_history", True)) for item in self.plain.discover(self.request)])
+
+    def test_exact_tail_starts_with_a_complete_tool_row(self):
+        path = self.task_history([{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "launch", "name": "Agent"}]}}])
+        data = path.read_bytes()
+        path.write_bytes(b"{}\n" + data)
+        with patch.object(self.discovery, "SCAN_TAIL", len(data)), patch.object(self.discovery, "CHILD_TAIL", len(data)):
+            self.assertIn("launch", self.discovery.scanned_tasks(path).entries)
+            self.assertEqual(self.discovery.child_activity(path)[0]["calls"], 1)
+            with path.open("ab") as stream:
+                stream.write(b'["assistant","tool_use"]\n')
+            self.assertEqual(self.discovery.child_activity(path)[0]["calls"], 1)
+
+    def test_eviction_releases_task_ids_and_answers(self):
+        tasks = self.discovery.Tasks()
+        for i in range(self.discovery.TASK_LIMIT + 5):
+            key = str(i)
+            tasks.launch({"id": key, "name": "Agent"}, i)
+            tasks.result({"tool_use_id": key}, {"agentId": "agent-" + key}, i)
+        self.assertEqual(set(tasks.entries), tasks.answered)
+        self.assertEqual(set(tasks.entries), set(tasks.by_task.values()))
 
     def test_discovery_counts_tasks_of_live_sessions_incrementally(self):
         path = self.task_history([

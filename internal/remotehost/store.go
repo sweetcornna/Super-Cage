@@ -57,6 +57,7 @@ func hasControl(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return r < 32 || r == 127 })
 }
 
+const maxProfileBytes = 1 << 20
 const sshHosts = "remote-hosts.json"
 const tenantHosts = "tenant-hosts.json"
 
@@ -143,11 +144,11 @@ func (s *Store) read(kindFile string) ([]HostProfile, error) {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || info.Size() > 1<<20 {
+	if err != nil || info.Size() > maxProfileBytes {
 		return nil, failure("profile_invalid", "远程主机配置过大或无法读取")
 	}
 	var data storedHosts
-	decoder := json.NewDecoder(io.LimitReader(f, 1<<20))
+	decoder := json.NewDecoder(io.LimitReader(f, maxProfileBytes))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&data) != nil || data.Version != 1 || len(data.Hosts) > 100 {
 		return nil, failure("profile_invalid", "远程主机配置损坏，现有文件未修改")
@@ -200,6 +201,13 @@ func (s *Store) write(kindFile string, profiles []HostProfile) error {
 	defer os.Remove(tmp)
 	if err = host.ProtectFile(tmp); err == nil {
 		err = json.NewEncoder(file).Encode(storedHosts{1, profiles})
+	}
+	if err == nil {
+		var size int64
+		size, err = file.Seek(0, io.SeekCurrent)
+		if err == nil && size > maxProfileBytes {
+			err = errors.New("remote host profile too large")
+		}
 	}
 	if err == nil {
 		err = file.Sync()

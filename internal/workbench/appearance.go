@@ -94,7 +94,7 @@ func (a Appearance) validate() error {
 	}
 	ids := make(map[string]bool)
 	for _, saved := range a.CustomThemes {
-		if !regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`).MatchString(saved.ID) || ids[saved.ID] {
+		if !appearanceThemeID.MatchString(saved.ID) || ids[saved.ID] {
 			return errors.New("自定义主题标识无效或重复")
 		}
 		ids[saved.ID] = true
@@ -111,6 +111,7 @@ func (a Appearance) validate() error {
 	return nil
 }
 
+var appearanceThemeID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,80}$`)
 var appearanceColorKeys = strings.Fields("sidebar sidebarInk toolbar toolbarInk chrome chromeDark strong muted faint line lineStrong input button buttonInk accentInk accentSoft link focus hover selected selection success warning danger inactive")
 var terminalColorKeys = strings.Fields("background foreground cursor cursorAccent selectionBackground black red green yellow blue magenta cyan white brightBlack brightRed brightGreen brightYellow brightBlue brightMagenta brightCyan brightWhite")
 var appearanceColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)

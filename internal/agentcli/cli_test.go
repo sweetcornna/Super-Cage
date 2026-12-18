@@ -74,3 +74,17 @@ func TestAgentWaitTimeoutKeepsOriginalJobID(t *testing.T) {
 		t.Fatal(string(data), err)
 	}
 }
+
+func TestJobIDAndResponseShape(t *testing.T) {
+	var output bytes.Buffer
+	if code := Main([]string{"job", "../other?secret"}, strings.NewReader(""), &output); code != 2 || strings.Contains(output.String(), "secret") {
+		t.Fatal(code, output.String())
+	}
+	const id = "012345abcdef"
+	for raw, want := range map[string]bool{`{"id":"012345abcdef"}`: false, `{"id":"012345abcdef","running":false}`: true, `{"id":"012345abcdef","running":null}`: false} {
+		var result operationResult
+		if json.Unmarshal([]byte(raw), &result) != nil || result.matches(id) != want {
+			t.Fatal(raw)
+		}
+	}
+}

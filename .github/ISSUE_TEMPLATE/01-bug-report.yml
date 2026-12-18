@@ -7,7 +7,8 @@ body:
     attributes:
       value: |
         请先搜索已有 Issue，并填写发生问题时的版本与环境，便于复现。
-        日志和截图可以附在下方；上传前请移除密码、令牌、订阅链接等敏感信息。
+        涉及隔离绕过、越权或凭据泄漏，请按[安全政策](https://github.com/sweetcornna/Super-Cage/blob/main/SECURITY.md)私下报告。
+        上传日志和截图前请移除密码、令牌、订阅链接、二维码和配对码。
   - type: textarea
     id: problem
     attributes:
@@ -43,19 +44,21 @@ body:
   - type: dropdown
     id: host-system
     attributes:
-      label: 主机系统
-      description: 主机是运行 Super Cage 的电脑。
+      label: 主机或手机客户端系统
+      description: 选择出现问题的设备。手机网页或 App 的问题请选择手机系统，并在下方注明连接的是电脑还是服务器。
       options:
         - macOS
         - Windows
         - Linux
+        - iOS
+        - Android
     validations:
       required: true
   - type: input
     id: host-os
     attributes:
-      label: 主机版本与架构
-      description: 填写系统名称、完整版本（Windows 请含构建号）及处理器架构；远程连接时也请注明远程主机系统。
+      label: 设备系统版本与架构
+      description: 填写系统名称、完整版本（Windows 请含构建号）及架构。手机请注明机型、网页或 App，远程连接请补充主机系统。
       placeholder: macOS 26.4 arm64 / Windows 11 24H2（26100.x）x64 / Ubuntu 24.04 x86_64
     validations:
       required: true
@@ -75,7 +78,7 @@ body:
     id: guest-os
     attributes:
       label: 客机版本与架构
-      description: 填写系统名称、版本及架构；尚未安装或无法启动时，注明当前阶段。
+      description: 填写系统名称、版本及架构。尚未安装或无法启动时注明当前阶段，纯手机端问题可填“不涉及”。
       placeholder: Ubuntu 24.04 arm64 / Windows 11 x64 / macOS 26.4 arm64；未安装，停在……
     validations:
       required: true

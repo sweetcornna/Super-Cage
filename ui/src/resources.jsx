@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { SafetyMessage } from "./safety-message";
 import { automaticApply, resourceAllocationView } from "./resource-allocation.mjs";
@@ -14,6 +14,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const [readError, setReadError] = useState("");
   const [starting, setStarting] = useState(false);
   const [draft, setDraft] = useState(null);
+  const justRead = useRef(false);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
     if (data && data.runtime !== "container") setDraft((current) => current || allocationFrom(data));
@@ -25,6 +26,8 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
     try {
       await api("/environment/resources", { allocation: draft });
       const next = await api("/environment/resources");
+      justRead.current = true;
+      setReadError("");
       setData(next);
       setDraft(allocationFrom(next));
       setSaved(true);
@@ -34,19 +37,24 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   };
   const pollActive = Boolean(status.vm_running || status.job?.running);
   useEffect(() => {
+    if (starting) return;
+    const fresh = justRead.current;
+    justRead.current = false;
     if (!windowVisible) return;
-    let live = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     let timer;
     const refresh = async () => {
       try {
-        const next = await api("/environment/resources");
-        if (live) { setData(next); setReadError(""); }
-      } catch (e) { if (live) setReadError(e.message); }
-      if (live && pollActive) timer = setTimeout(refresh, 4000);
+        const next = await api("/environment/resources", undefined, undefined, {}, { signal });
+        setData(next); setReadError("");
+      } catch (e) { if (!signal.aborted) setReadError(e.message); }
+      if (!signal.aborted && pollActive) timer = setTimeout(refresh, 4000);
     };
-    refresh();
-    return () => { live = false; clearTimeout(timer); };
-  }, [pollActive, windowVisible]);
+    if (!fresh) refresh();
+    else if (pollActive) timer = setTimeout(refresh, 4000);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [pollActive, windowVisible, starting]);
   const apply = async () => {
     if (!(await onConfirm({
       title: "重启并应用已保存的资源配置？",
@@ -92,6 +100,8 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
     try {
       await api("/environment/resources", body);
       const next = await api("/environment/resources");
+      justRead.current = true;
+      setReadError("");
       setData(next);
       setDraft(allocationFrom(next));
       setError("");

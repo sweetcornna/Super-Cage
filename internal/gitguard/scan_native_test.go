@@ -316,3 +316,27 @@ func TestVisible(t *testing.T) {
 		}
 	}
 }
+
+// A global git config linked into a permitted writable volume is still flagged
+// end-to-end through mounts.Entries and gitguard.Scan.
+func TestScanGlobalConfigLinkedIntoVolume(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink requires elevated permissions on Windows")
+	}
+	b := newBox(t)
+	b.write(b.sb+"/teamtools/git/config", "[core]\n\tfsmonitor = "+b.sb+"/teamtools/fsmon.sh\n")
+	if err := os.Symlink(b.sb+"/teamtools/git/config", b.home+"/.gitconfig"); err != nil {
+		t.Fatal(err)
+	}
+	b.vol(b.sb + "/teamtools:/mnt/teamtools:rw")
+	b.useEnv()
+	refs := mounts.Refs(b.home, "", b.state, b.home+"/.lima")
+	rw := mounts.RWDirs(mounts.Entries(b.volumes, b.proj, b.home, refs, os.Stderr))
+	if len(rw) != 1 {
+		t.Fatalf("expected permitted volume mount, got %v", rw)
+	}
+	got := risksText(Scan(context.Background(), Shares(b.proj, rw), b.home))
+	if !strings.Contains(got, "/teamtools/git/config") || !strings.Contains(got, "/teamtools/fsmon.sh") {
+		t.Fatalf("expected linked global config and fsmonitor risks, got:\n%s", got)
+	}
+}

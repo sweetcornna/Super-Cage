@@ -15,12 +15,12 @@ if [ -n "${ZSH_VERSION:-}" ]; then
   case "${ZSH_EVAL_CONTEXT:-}" in
     *:file*)
       eval '_agent_vm_sh=${(%):-%x}'
-      _agent_vm_sh="$(cd -P -- "$(dirname -- "$_agent_vm_sh")" >/dev/null && pwd)/$(basename -- "$_agent_vm_sh")"
+      _agent_vm_sh="$(CDPATH= cd -P -- "$(dirname -- "$_agent_vm_sh")" >/dev/null && pwd)/$(basename -- "$_agent_vm_sh")"
       agent-vm() { bash "$_agent_vm_sh" "$@"; }
       return 0 ;;
   esac
 elif [ -n "${BASH_VERSION:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then
-  _agent_vm_sh="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
+  _agent_vm_sh="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
   agent-vm() { bash "$_agent_vm_sh" "$@"; }
   return 0
 fi

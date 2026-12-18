@@ -53,9 +53,9 @@ type codexFakeGuest struct {
 	home string
 }
 
-func installCodexRouteFixture(t *testing.T, home string) {
+func installAgentRouteFixture(t *testing.T, home string) {
 	t.Helper()
-	folder := filepath.Join(home, ".local/share/cage/agent-runtime")
+	folder := filepath.Join(home, agentRuntimeSpec.relDir)
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func newCodexFixture(t *testing.T) (*Server, string, *codexFakeGuest) {
 	project, _ := filepath.EvalSymlinks(t.TempDir())
 	s.preferences.Workspace = project
 	home, _ := filepath.EvalSymlinks(t.TempDir())
-	installCodexRouteFixture(t, home)
+	installAgentRouteFixture(t, home)
 	mobileTestSSH(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"})
 	helper := filepath.Join(home, ".local/share/cage/codex-session-code", fmt.Sprintf("%x.py", sha256.Sum256([]byte(codexSessionsHelper))))
 	if err := os.MkdirAll(filepath.Dir(helper), 0700); err != nil {
@@ -1106,7 +1106,7 @@ func TestCodexArchiveStopsThePhoneTurnOutsideTheOperationLock(t *testing.T) {
 	if record, _ := s.mobileCLI.record(s.profile, phone.ID); !record.Archived {
 		t.Fatal("not archived before the guest stop")
 	}
-	if err := s.setSessionArchived(phone.ID, false, nil); err != nil {
+	if err := s.setSessionArchived(phone.ID, false, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(guest.home, "finished-stop")); err != nil {
@@ -1197,7 +1197,7 @@ func TestCodexArchiveClosesTheTerminalAndStopsThePhoneTurn(t *testing.T) {
 		t.Fatal("the phone closed the terminal")
 	}
 	// Closing the live tab on the desktop archives, as for Claude.
-	if err := s.closeTerminalID(terminal.id); err != nil {
+	if err := s.closeTerminalID(nil, terminal.id); err != nil {
 		t.Fatal(err)
 	}
 	if record, _ := s.mobileCLI.record(s.profile, desk.ID); !record.Archived || s.terminals.get(terminal.id) != nil {
@@ -1216,7 +1216,7 @@ func TestCodexArchiveClosesTheTerminalAndStopsThePhoneTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitTerminalSignal(t, gone.done)
-	if err := s.closeTerminalID(gone.id); err != nil {
+	if err := s.closeTerminalID(nil, gone.id); err != nil {
 		t.Fatal(err)
 	}
 	if record, _ := s.mobileCLI.record(s.profile, ended.ID); record.Archived || s.terminals.get(gone.id) != nil {
@@ -1255,7 +1255,7 @@ func TestCodexArchiveClosesTheTerminalAndStopsThePhoneTurn(t *testing.T) {
 	s.ready = false
 	s.mu.Unlock()
 	started := time.Now()
-	if err := s.setSessionArchived(idle.ID, true, nil); err != nil || time.Since(started) > 2*time.Second || len(guest.calls("stop")) != 1 {
+	if err := s.setSessionArchived(idle.ID, true, false, nil); err != nil || time.Since(started) > 2*time.Second || len(guest.calls("stop")) != 1 {
 		t.Fatal("archive with the environment stopped", err, time.Since(started), guest.calls("stop"))
 	}
 	s.mu.Lock()
@@ -1298,7 +1298,7 @@ func shippedCodexWorkbench(t *testing.T) (*Server, string, string) {
 	s.preferences.Workspace = project
 	s.projectShares = map[string]*projectShare{project: {done: make(chan struct{})}}
 	home, _ := filepath.EvalSymlinks(t.TempDir())
-	installCodexRouteFixture(t, home)
+	installAgentRouteFixture(t, home)
 	bin := filepath.Join(home, "bin")
 	if err := os.Mkdir(bin, 0700); err != nil {
 		t.Fatal(err)
@@ -1769,7 +1769,7 @@ func TestCodexSessionThroughShippedHelper(t *testing.T) {
 	project, _ := filepath.EvalSymlinks(t.TempDir())
 	s.preferences.Workspace = project
 	home, _ := filepath.EvalSymlinks(t.TempDir())
-	installCodexRouteFixture(t, home)
+	installAgentRouteFixture(t, home)
 	bin := filepath.Join(home, "bin")
 	if err := os.Mkdir(bin, 0700); err != nil {
 		t.Fatal(err)

@@ -9,7 +9,6 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <math.h>
-#include "native-input.h"
 
 #ifndef CAGE_VERSION
 #define CAGE_VERSION "development"
@@ -72,6 +71,8 @@ static const char *text_member(JsonObject *object, const char *name) {
     return node && JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING
         ? json_node_get_string(node) : "";
 }
+#include "native-input.h"
+
 static char *json_text(JsonNode *node) {
     JsonGenerator *generator = json_generator_new();
     json_generator_set_root(generator, node);
@@ -334,7 +335,8 @@ static void update_check_finished(GObject *source, GAsyncResult *result, gpointe
     if (check->deadline) g_source_remove(check->deadline);
     // The backend writes one state per line; the last line is the result. A
     // failed or unreadable check keeps what an earlier check found.
-    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &output, NULL, NULL) && output && strlen(output) <= 65536) {
+    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &output, NULL, NULL) &&
+        g_subprocess_get_successful(check->process) && output && strlen(output) <= 65536) {
         g_strchomp(output);
         const char *line = strrchr(output, '\n');
         line = line ? line + 1 : output;
@@ -938,7 +940,8 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
         } else if (*text_member(request,"png")) {
             gsize length = 0; guchar *bytes = g_base64_decode(text_member(request,"png"),&length);
             GdkPixbufLoader *loader = gdk_pixbuf_loader_new_with_type("png",NULL);
-            gboolean valid = loader && length <= 20 * 1024 * 1024 && gdk_pixbuf_loader_write(loader,bytes,length,NULL) && gdk_pixbuf_loader_close(loader,NULL);
+            gboolean valid = loader && length <= 20 * 1024 * 1024 && gdk_pixbuf_loader_write(loader,bytes,length,NULL);
+            if (loader && !gdk_pixbuf_loader_close(loader,NULL)) valid = FALSE;
             GdkPixbuf *image = valid ? gdk_pixbuf_loader_get_pixbuf(loader) : NULL;
             if (!image || (gint64)gdk_pixbuf_get_width(image) * gdk_pixbuf_get_height(image) > 40000000) { reply_error(reply,"剪贴板图片格式或大小无效。"); pending_free(pending); }
             else { gtk_clipboard_set_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),image); clipboard_revision++; clipboard_sync_reply(pending,FALSE); }
@@ -1401,8 +1404,9 @@ int main(int argc, char **argv) {
     int status = g_application_run(G_APPLICATION(app.application), 1, argv);
     if (app.window) gtk_widget_destroy(app.window);
     g_object_unref(app.application);
+    g_clear_object(&app.content);
+    g_log_set_default_handler(g_log_default_handler, NULL);
     g_free(app.backend); g_free(app.profile); g_free(app.token); g_free(app.smoke_output);
     g_free(app.web_data); g_free(app.web_cache);
-    g_clear_object(&app.content);
     return status ? status : app.result;
 }

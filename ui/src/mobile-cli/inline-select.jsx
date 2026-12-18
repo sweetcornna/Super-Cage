@@ -15,7 +15,8 @@ export function InlineSelect({ label, value, options, onChange, onLongPress, foo
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState(value);
   const selected = options.find(item => item.value === value);
-  const visible = open && !disabled;
+  const visible = open && !disabled && options.length > 0;
+  const active = options.findIndex(item => item.value === (visible ? cursor : value));
   const position = useSelectPopup(visible, trigger, list, options.length);
   const cancelHold = () => { clearTimeout(hold.current); hold.current = null; };
   useEffect(() => {
@@ -24,7 +25,14 @@ export function InlineSelect({ label, value, options, onChange, onLongPress, foo
     document.addEventListener("click", outside, true);
     return () => document.removeEventListener("click", outside, true);
   }, [visible]);
-  useEffect(() => () => clearTimeout(hold.current), []);
+  useEffect(() => {
+    if (disabled) { cancelHold(); setOpen(false); }
+    return cancelHold;
+  }, [disabled]);
+  useEffect(() => {
+    if (visible && active >= 0)
+      document.getElementById(id + "-" + active)?.scrollIntoView({ block: "nearest" });
+  }, [id, visible, active]);
   const choose = item => {
     setOpen(false);
     trigger.current.focus();
@@ -44,17 +52,17 @@ export function InlineSelect({ label, value, options, onChange, onLongPress, foo
   };
   const keys = event => {
     if (event.nativeEvent.isComposing) return;
-    const index = Math.max(0, options.findIndex(item => item.value === cursor));
-    if (event.key === "Escape") {event.preventDefault(); setOpen(false);}
+    if (event.key === "Escape" && visible) {event.preventDefault(); event.stopPropagation(); setOpen(false);}
     else if (event.key === "Tab") setOpen(false);
     else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
       event.preventDefault();
       const next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1
-        : Math.max(0, Math.min(options.length - 1, index + (visible ? (event.key === "ArrowUp" ? -1 : 1) : 0)));
+        : active < 0 ? (event.key === "ArrowUp" ? options.length - 1 : 0)
+        : Math.max(0, Math.min(options.length - 1, active + (visible ? (event.key === "ArrowUp" ? -1 : 1) : 0)));
       setCursor(options[next]?.value); setOpen(true);
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      if (visible) {const item = options.find(item => item.value === cursor); if (item) choose(item);}
+      if (visible) { if (active >= 0) choose(options[active]); }
       else {setCursor(value); setOpen(true);}
     } else if (onLongPress && event.key === "F10" && event.shiftKey) {
       event.preventDefault();
@@ -77,8 +85,8 @@ export function InlineSelect({ label, value, options, onChange, onLongPress, foo
   return <div className="inline-select" ref={root}>
     <button type="button" className="inline-select-trigger" ref={trigger} role="combobox" aria-label={label}
       aria-haspopup="listbox" aria-expanded={visible} aria-controls={visible ? id : undefined}
-      aria-activedescendant={visible ? id + "-" + options.findIndex(item => item.value === cursor) : undefined}
-      aria-describedby={footer ? id + "-hint" : undefined} disabled={disabled} onKeyDown={keys}
+      aria-activedescendant={visible && active >= 0 ? id + "-" + active : undefined}
+      aria-describedby={visible && footer ? id + "-hint" : undefined} disabled={disabled} onKeyDown={keys}
       {...(selected ? pointerHandlers(selected) : {})}
       onClick={() => {if (held.current) {held.current = false; return;} setCursor(value); setOpen(!visible);}}>
       {icon}<span>{selected?.label || label}</span><ChevronDown size={14} aria-hidden="true" />

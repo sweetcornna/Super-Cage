@@ -20,6 +20,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
     private var nativeInput: CageNativeInput!
     private var accountDeviceBusy = false
     private var expectedPort = 0
+    private var bootstrapGeneration = 0
     private var allowQuit = false
     private var nativeFilePanelOpen = false
     private var fileSelections: [String: (paths: [String], expires: Date)] = [:]
@@ -255,16 +256,19 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
                     DispatchQueue.main.async { completion(.success(DesktopEntry(status:status, url:nil, message:message))) }
                     return
                 }
-                guard let raw = result?["url"] as? String, let url = URL(string: raw), url.scheme == "http", url.host == "localhost", url.port != nil, url.fragment?.isEmpty == false else { throw NSError(domain:"Cage", code:1, userInfo:[NSLocalizedDescriptionKey:message]) }
+                guard let raw = result?["url"] as? String, let url = URL(string: raw), url.scheme == "http", url.host == "localhost", url.user == nil, url.password == nil, url.port != nil, url.fragment?.isEmpty == false else { throw NSError(domain:"Cage", code:1, userInfo:[NSLocalizedDescriptionKey:message]) }
                 DispatchQueue.main.async { completion(.success(DesktopEntry(status:status, url:url, message:""))) }
             } catch { DispatchQueue.main.async { completion(.failure(error)) } }
         }
     }
     private func bootstrap(options: [String] = []) {
+        bootstrapGeneration += 1
+        let generation = bootstrapGeneration
         loading.stringValue = options.contains("--complete-update") ? "正在停止环境并切换到新版后台…" : "正在启动 Super Cage 工作台…"
         loading.isHidden = false; retry.isHidden = true; webView.isHidden = true
         completeUpdateButton.isHidden = true; existingEnvironmentButton.isHidden = true
         requestEntry(options: options) { result in
+            guard self.bootstrapGeneration == generation else { return }
             switch result {
             case .success(let entry):
                 self.controllerNeedsUpdate = entry.status != "ready"
@@ -324,15 +328,14 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         }
     }
     private func collectClipboardCaches() {
-        guard clipboardCacheLoaded else { return }
+        guard clipboardCacheLoaded, !clipboardCopies.isEmpty else { return }
         let selected = (NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly:true]) as? [URL] ?? []).map(\.path)
-        let readers = clipboardReaders.values.flatMap { $0 }
+        let references = (selected + clipboardReaders.values.flatMap { $0 }).map { URL(fileURLWithPath: $0).standardizedFileURL.path }
         for (id, paths) in clipboardCopies {
             guard !clipboardPending.contains(id), !clipboardReleasing.contains(id), let first = paths.first else { continue }
             let root = URL(fileURLWithPath: first).deletingLastPathComponent().standardizedFileURL.path
-            let referenced = (selected + readers).contains { path in
-                let path = URL(fileURLWithPath: path).standardizedFileURL.path
-                return path == root || path.hasPrefix(root + "/") || root.hasPrefix(path + "/")
+            let referenced = references.contains { path in
+                path == root || path.hasPrefix(root + "/") || root.hasPrefix(path + "/")
             }
             if !referenced { releaseClipboardCache(id) }
         }
@@ -345,7 +348,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             let output = Pipe(); process.standardOutput = output; process.standardError = FileHandle.nullDevice
             do {
                 try process.run()
-                let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+                let timeout = DispatchWorkItem { CageUpdateFiles.stop(process) }
                 DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: timeout)
                 defer { timeout.cancel() }
                 let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
@@ -398,7 +401,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         CageDiagnostics.record("WebKit content process terminated"); bootstrap()
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = navigationAction.request.url, url.scheme == "http", url.host == "localhost", url.port == expectedPort else { decisionHandler(.cancel); return }
+        guard let url = navigationAction.request.url, url.scheme == "http", url.host == "localhost", url.user == nil, url.password == nil, url.port == expectedPort else { decisionHandler(.cancel); return }
         decisionHandler(.allow)
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
@@ -460,7 +463,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             UserDefaults.standard.set(value, forKey: "cage.windowAppearance")
             applyAppearance(value)
             replyHandler(true,nil)
-        case "clipboardRead": replyHandler(NSPasteboard.general.string(forType:.string) ?? "",nil)
+        case "clipboardRead": replyHandler(MacGuestLoginCredential.isOnClipboard ? "" : NSPasteboard.general.string(forType:.string) ?? "",nil)
         case "clipboardRevision": watchClipboardCaches(); replyHandler(NSPasteboard.general.changeCount,nil)
         case "clipboardSyncCancel": clipboardGeneration += 1; replyHandler(true,nil)
         case "clipboardSyncRelease":
@@ -470,6 +473,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             watchClipboardCaches()
             let board = NSPasteboard.general
             let revision = board.changeCount
+            if MacGuestLoginCredential.isOnClipboard { replyHandler(["revision":revision, "text":""], nil); return }
             if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly:true]) as? [URL], !urls.isEmpty {
                 let reader = UUID(), generation = clipboardGeneration
                 clipboardReaders[reader] = urls.map(\.path)
@@ -525,6 +529,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
                 }
             } else { write(nil, "") }
         case "clipboardReadContent":
+            if MacGuestLoginCredential.isOnClipboard { replyHandler(["text":""], nil); return }
             let board = NSPasteboard.general
             if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
                 do { replyHandler(try rememberFiles(urls), nil) }
@@ -698,7 +703,10 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
     func applicationDidUnhide(_ notification: Notification) { publishWindowVisibility() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { window.makeKeyAndOrderFront(nil); publishWindowVisibility(); return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification: Notification) { appUpdater?.cancelForTermination() }
+    func applicationWillTerminate(_ notification: Notification) {
+        MacGuestLoginCredential.clearClipboard()
+        appUpdater?.cancelForTermination()
+    }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if allowQuit || webView.isHidden || appUpdater?.awaitingInitialWorkbench == true {
             if appUpdater?.prepareForTermination({ NSApp.reply(toApplicationShouldTerminate: true) }) == true { return .terminateLater }

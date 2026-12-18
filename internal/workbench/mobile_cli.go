@@ -167,8 +167,8 @@ func findMobileTurn(record *mobileRecord, id string) *mobileTurn {
 }
 func (s *Server) submitMobileTurn(ctx context.Context, id, requestID, prompt string) (mobileSession, error) {
 	var empty mobileSession
-	if !s.op.TryLock() {
-		return empty, errTerminalBusy
+	if err := s.op.LockContext(ctx); err != nil {
+		return empty, err
 	}
 	defer s.op.Unlock()
 	m := &s.mobileCLI

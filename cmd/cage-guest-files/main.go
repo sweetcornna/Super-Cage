@@ -100,6 +100,7 @@ func returnCachedSelection(output io.Writer, store clipboardfiles.CacheStore, se
 // connection before that marker must not publish a truncated attachment.
 type framedInput struct {
 	reader    io.Reader
+	header    [4]byte
 	remaining uint32
 	ended     bool
 }
@@ -112,11 +113,13 @@ func (f *framedInput) Read(buffer []byte) (int, error) {
 		return 0, io.EOF
 	}
 	if f.remaining == 0 {
-		var header [4]byte
-		if _, err := io.ReadFull(f.reader, header[:]); err != nil {
-			return 0, io.ErrUnexpectedEOF
+		if _, err := io.ReadFull(f.reader, f.header[:]); err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return 0, err
 		}
-		f.remaining = binary.LittleEndian.Uint32(header[:])
+		f.remaining = binary.LittleEndian.Uint32(f.header[:])
 		if f.remaining > 64<<10 {
 			return 0, errors.New("file frame exceeds limit")
 		}

@@ -658,6 +658,9 @@ func (f *Filter) classify(dst []byte) []byte {
 func (f *Filter) body() []byte { return f.hold[2:f.n] }
 
 func (f *Filter) classifyOSC(dst []byte) []byte {
+	if f.header {
+		return dst
+	}
 	body := f.body()
 	semi := bytes.IndexByte(body, ';')
 	if semi < 0 {
@@ -671,6 +674,7 @@ func (f *Filter) classifyOSC(dst []byte) []byte {
 	case "52":
 		return f.classifyClipboard(dst, body[semi+1:])
 	case "0", "1", "2", "4", "8", "9", "10", "11", "12", "99", "104", "110", "111", "112", "133", "777":
+		f.header = true
 		return dst // decided at the terminator, within HoldLimit
 	}
 	f.count("OSC " + string(body[:semi]))

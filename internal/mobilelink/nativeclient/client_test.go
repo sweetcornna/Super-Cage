@@ -75,6 +75,7 @@ func TestSuspendBlocksRecoveryAndCancelsInFlightDial(t *testing.T) {
 
 	dialStarted := make(chan struct{}, 1)
 	dialCanceled := make(chan struct{}, 1)
+	finish := make(chan struct{})
 	var dials atomic.Int32
 
 	c := &Client{
@@ -86,6 +87,7 @@ func TestSuspendBlocksRecoveryAndCancelsInFlightDial(t *testing.T) {
 				dialStarted <- struct{}{}
 				<-ctx.Done()
 				dialCanceled <- struct{}{}
+				<-finish
 				return nil, ctx.Err()
 			}
 			return nil, errors.New("dial attempted after resume")
@@ -111,9 +113,6 @@ func TestSuspendBlocksRecoveryAndCancelsInFlightDial(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Suspend did not cancel in-flight recovery")
 	}
-	if err := <-errCh; err == nil {
-		t.Fatal("expected in-flight recovery to fail after Suspend")
-	}
 
 	// While suspended, new reads must fail immediately without calling recoverLink.
 	if _, err := c.Do(context.Background(), http.MethodGet, "/api/mobile/cli/projects", nil); !errors.Is(err, net.ErrClosed) {
@@ -123,10 +122,23 @@ func TestSuspendBlocksRecoveryAndCancelsInFlightDial(t *testing.T) {
 		t.Fatalf("expected no recovery dial while suspended, got %d dials", got)
 	}
 
-	// Resume clears suspension and permits recovery again.
-	if !c.Resume() {
-		t.Fatal("Resume returned false with no UI listener")
+	// A canceled dial may still be winding down when the app resumes.
+	resumed := make(chan bool, 1)
+	go func() { resumed <- c.Resume() }()
+	select {
+	case ok := <-resumed:
+		close(finish)
+		if !ok {
+			t.Fatal("Resume returned false with no UI listener")
+		}
+	case <-time.After(2 * time.Second):
+		close(finish)
+		t.Fatal("Resume joined the canceled dial")
 	}
+	if err := <-errCh; err == nil {
+		t.Fatal("expected in-flight recovery to fail after Suspend")
+	}
+
 	if got := dials.Load(); got < 2 {
 		t.Fatalf("expected Resume to re-enable recovery dial, got %d dials", got)
 	}

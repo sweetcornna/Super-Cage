@@ -28,18 +28,19 @@ export function InlineSelect({
         value: String(option.value),
         label:
           Children.toArray(option.children).join("") || String(option.value),
-        disabled: option.disabled,
+        disabled: option.disabled || (group && child.props.disabled),
         group,
       }),
     );
   });
   const selected = options.find((option) => option.value === String(value));
+  const query = editable && !selected && value ? String(value).toLowerCase() : "";
   const filtered =
-    editable && !selected && value
+    query
       ? options.filter((option) =>
           (option.label + " " + option.value)
             .toLowerCase()
-            .includes(value.toLowerCase()),
+            .includes(query),
         )
       : options;
   const visible = open && !disabled && filtered.length > 0;
@@ -65,6 +66,9 @@ export function InlineSelect({
           row.offsetTop + row.offsetHeight - list.current.clientHeight;
     }
   }, [visible, active]);
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
   useEffect(() => {
     if (!open) return;
     const outside = (event) => {
@@ -118,8 +122,8 @@ export function InlineSelect({
                 enabled.length - 1,
                 Math.max(0, index + (key === "ArrowUp" ? -1 : 1)),
               );
-      if (!visible && selected && key.startsWith("Arrow"))
-        next = enabled.indexOf(selected);
+      if (key.startsWith("Arrow") && (!visible || index < 0))
+        next = !visible && selected && !selected.disabled ? enabled.indexOf(selected) : key === "ArrowUp" ? enabled.length - 1 : 0;
       setCursor(enabled[next]?.value ?? null);
       setOpen(true);
     }

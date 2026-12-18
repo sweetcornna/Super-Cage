@@ -110,28 +110,35 @@ var markers = []string{VersionOf, BuiltByOf, SSHFSOf, TermOf, FileMountsOf, Moun
 // markers, and its staged single files (its shares are set again before it
 // next boots, from where they now are).
 func (d Dir) Rename(from, to string) error {
+	if !paths.Component(from) || !paths.Component(to) {
+		return os.ErrInvalid
+	}
 	var last error
 	for _, kind := range markers {
 		if err := os.Rename(d.Marker(kind, from), d.Marker(kind, to)); err != nil && !os.IsNotExist(err) {
 			last = err
 		}
 	}
-	if err := os.Rename(d.Path(filepath.Join("file-mounts", from)), d.Path(filepath.Join("file-mounts", to))); err != nil && !os.IsNotExist(err) {
-		last = err
-	}
-	return last
+	return errors.Join(last, d.staged(func(root *os.Root) error {
+		return root.Rename(filepath.Join("file-mounts", from), filepath.Join("file-mounts", to))
+	}))
 }
 
 // Forget removes what is known of vm, once deleted. Deleting the base
 // template retires the marker that says it can be cloned.
 func (d Dir) Forget(vm, template string) error {
+	if !paths.Component(vm) {
+		return os.ErrInvalid
+	}
 	var last error
 	for _, kind := range markers {
 		if err := os.Remove(d.Marker(kind, vm)); err != nil && !os.IsNotExist(err) {
 			last = err
 		}
 	}
-	if err := os.RemoveAll(d.Path(filepath.Join("file-mounts", vm))); err != nil {
+	if err := d.staged(func(root *os.Root) error {
+		return root.RemoveAll(filepath.Join("file-mounts", vm))
+	}); err != nil {
 		last = err
 	}
 	if vm == template {
@@ -142,6 +149,27 @@ func (d Dir) Forget(vm, template string) error {
 		}
 	}
 	return last
+}
+
+// Resolve the staging parent inside the state directory even if it was
+// replaced with a link after the VM stopped.
+func (d Dir) staged(change func(*os.Root) error) error {
+	root, err := os.OpenRoot(string(d))
+	if err == nil {
+		defer root.Close()
+		info, statErr := root.Lstat("file-mounts")
+		if statErr == nil && !info.IsDir() {
+			return os.ErrInvalid
+		}
+		err = statErr
+		if err == nil {
+			err = change(root)
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 var builtByRe = regexp.MustCompile(`^[0-9A-Za-z.+-]+$`)

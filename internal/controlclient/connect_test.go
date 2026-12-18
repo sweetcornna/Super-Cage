@@ -84,3 +84,12 @@ func TestSameCompanion(t *testing.T) {
 		t.Fatal("the cache kept a replaced file")
 	}
 }
+
+func TestSelectedSocketRequiresGeneration(t *testing.T) {
+	if CheckSocket(AgentTarget{Scope: "selected"}, "/api/terminal") == nil {
+		t.Fatal("selected socket defaulted to local")
+	}
+	if err := CheckSocket(AgentTarget{Scope: "selected", Connection: "current"}, "/api/terminal"); err != nil {
+		t.Fatal(err)
+	}
+}

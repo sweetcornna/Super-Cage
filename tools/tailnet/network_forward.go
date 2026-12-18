@@ -33,25 +33,9 @@ func (n *node) openForward(ctx context.Context, host string, port int) (string, 
 	if port < 1 || port > 65535 {
 		return "", errors.New("服务端口必须介于 1 和 65535 之间")
 	}
-	out, err := n.snapshot(ctx)
+	ip, err := n.peerIP(ctx, host)
 	if err != nil {
 		return "", err
-	}
-	if n.server == nil || out.Backend != "Running" {
-		return "", errors.New("请先连接 Tailscale")
-	}
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	ip := ""
-	for _, peer := range out.Peers {
-		name := strings.ToLower(peer.Name)
-		short, _, _ := strings.Cut(name, ".")
-		if host == peer.IP || host == name || host == short {
-			ip = peer.IP
-			break
-		}
-	}
-	if ip == "" {
-		return "", errors.New("设备未出现在当前 Tailscale 网络中")
 	}
 	key := net.JoinHostPort(ip, strconv.Itoa(port))
 	if previous := n.forwards[key]; previous != nil && previous.server == n.server {

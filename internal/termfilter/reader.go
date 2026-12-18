@@ -93,7 +93,9 @@ func (r *InputReader) Read(data []byte, each func(unit []byte, kind InputKind, r
 				stop, ended = i+end+len(pasteEnd), true
 			}
 			from := max(i, skip) // the bytes not given yet
-			if room := pasteLimit - r.pasted; stop-from > room {
+			// A partial end marker held for Release must also fit the
+			// paste budget, even if no more bytes arrive.
+			if room := pasteLimit - r.pasted; stop-from > room || (!ended && len(data)-from > room) {
 				// Longer than any real paste: over here.
 				emit(i, from+room, InputPaste, ReplyNone)
 				i = from + room
@@ -130,8 +132,8 @@ func (r *InputReader) Read(data []byte, each func(unit []byte, kind InputKind, r
 					// So is the rest of it, to its end; only what tells
 					// where that is stays.
 					r.long = true
-					seq := compact(data[i:])
-					r.hold(seq, len(seq))
+					r.held = compact(data[i:])
+					r.given = len(r.held)
 				}
 				// A start given up on for want of its rest (Esc, a pause,
 				// then ] say) is not held past the longest answer: what

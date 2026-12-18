@@ -15,6 +15,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+var digestPattern = regexp.MustCompile("^[a-f0-9]{64}$")
+
 func runSSH(client *ssh.Client, command string, input io.Reader) ([]byte, error) {
 	session, err := client.NewSession()
 	if err != nil {
@@ -115,7 +117,7 @@ func cloudEntry(ctx context.Context, client *ssh.Client, p HostProfile, deploy b
 		payload := filepath.Join(filepath.Dir(binary), "cloud-linux-amd64.tar")
 		sum, err := os.ReadFile(payload + ".sha256")
 		digest := strings.TrimSpace(string(sum))
-		if err != nil || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(digest) {
+		if err != nil || !digestPattern.MatchString(digest) {
 			return nil, failure("payload_missing", "此客户端缺少云端部署包，请安装包含部署包的 Super Cage")
 		}
 		file, err := os.Open(payload)

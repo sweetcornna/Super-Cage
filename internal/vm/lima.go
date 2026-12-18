@@ -575,6 +575,13 @@ func withLog(log io.Writer, fn func() error) error {
 	return fn()
 }
 
+func checkConfinement(inst *limatype.Instance) error {
+	if err := NetworkConfined(inst.Config); err != nil {
+		return err
+	}
+	return Confined(fromLima(inst))
+}
+
 func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 	share, err := l.prepare()
 	if err != nil {
@@ -584,11 +591,11 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if inst.Status == limatype.StatusRunning {
-		return nil
-	}
 	if inst.Config == nil {
-		return errors.Join(inst.Errors...)
+		return errors.Join(NetworkConfined(nil), errors.Join(inst.Errors...))
+	}
+	if inst.Status == limatype.StatusRunning {
+		return checkConfinement(inst)
 	}
 	// Here, so that VMs made before it get it too; nothing is written when
 	// it is there already.
@@ -637,10 +644,7 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 	if inst, err = l.inspect(ctx, name); err != nil {
 		return err
 	}
-	if err := Confined(fromLima(inst)); err != nil {
-		return err
-	}
-	if err := NetworkConfined(inst.Config); err != nil {
+	if err := checkConfinement(inst); err != nil {
 		return err
 	}
 	var guestAgent string

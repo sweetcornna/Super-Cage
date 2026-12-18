@@ -28,7 +28,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export default function TerminalScreen({ id, title, kind, ready, visible, onBack, onDenied }) {
   const host = useRef(null);
   const term = useRef(null);
-  const fit = useRef(null);
   const after = useRef(0);
   const queue = useRef("");
   const sending = useRef(false);
@@ -41,6 +40,7 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
   const [ctrlOn, setCtrlOn] = useState(false);
   const [state, setState] = useState({ connecting: true, closed: false, exit: null, error: "" });
   const [fontSize, setFontSize] = useState(() => Math.min(20, Math.max(10, Number(localStorage.getItem("super-cage-terminal-font")) || 13)));
+  const [actionError, setActionError] = useState("");
   const [closing, setClosing] = useState(false);
   const [askClose, setAskClose] = useState(false);
 
@@ -50,11 +50,14 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
     while (alive.current && queue.current) {
       const chunk = takeInput(queue.current);
       queue.current = queue.current.slice(chunk.length);
-      try { await terminals.input(id, chunk); }
-      catch (err) {
+      try {
+        await terminals.input(id, chunk);
+        if (alive.current) setActionError("");
+      } catch (err) {
+        if (!alive.current) break;
         if (err.status === 429) { queue.current = chunk + queue.current; await sleep(200); continue; }
         if (accessDenied(err)) onDenied?.(err);
-        else setState((s) => ({ ...s, error: err.message }));
+        else setActionError(err.message);
         queue.current = "";
       }
     }
@@ -75,7 +78,7 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
     t.open(host.current);
     // At the phone's size before the first output is drawn.
     try { f.fit(); } catch { /* not laid out yet */ }
-    term.current = t; fit.current = f;
+    term.current = t;
     // A finger dragged over the terminal scrolls it as a wheel would.
     const stopTouch = attachTouchScroll(t, host.current);
     writer.current = quietReplayAnswers(t);
@@ -97,7 +100,13 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
       if (t.cols < 2 || t.rows < 2) return;
       lastSize.current = t.cols + "x" + t.rows;
       sizedAt = Date.now();
-      terminals.resize(id, t.cols, t.rows).catch(() => {});
+      const size = lastSize.current;
+      terminals.resize(id, t.cols, t.rows).catch(err => {
+        if (!alive.current || lastSize.current !== size) return;
+        lastSize.current = "";
+        if (accessDenied(err)) onDenied?.(err);
+        else setActionError(err.message);
+      });
     };
     const resize = () => {
       try { f.fit(); } catch { return; }
@@ -124,9 +133,9 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
     const observer = new ResizeObserver(resize);
     observer.observe(host.current);
     window.visualViewport?.addEventListener("resize", resize);
-    requestAnimationFrame(resize);
+    const frame = requestAnimationFrame(resize);
     return () => {
-      alive.current = false; clearTimeout(timer); observer.disconnect();
+      alive.current = false; cancelAnimationFrame(frame); clearTimeout(timer); observer.disconnect();
       typing.removeEventListener("keydown", claim.current, true);
       typing.removeEventListener("input", claim.current, true);
       resend.current = claim.current = null; stopTouch(); writer.current.dispose(); writer.current = null;
@@ -140,12 +149,14 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
     if (!term.current) return;
     term.current.options.fontSize = fontSize;
     localStorage.setItem("super-cage-terminal-font", String(fontSize));
-    try { fit.current.fit(); } catch { /* not visible yet */ }
+    resend.current?.();
   }, [fontSize]);
 
   useEffect(() => {
     if (!visible || ready === false) return;
     const controller = new AbortController();
+    let timer;
+    const pause = ms => new Promise(resolve => { timer = setTimeout(resolve, ms); });
     (async () => {
       let failures = 0, missing = 0;
       resend.current?.();
@@ -178,7 +189,7 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
           if (accessDenied(err)) { onDenied?.(err); return; }
           if (err.status === 404) {
             if (++missing <= 4) {
-              await sleep(750 * missing);
+              await pause(750 * missing);
               continue;
             }
             setState((s) => ({ ...s, connecting: false, closed: true, error: "原终端已结束或不可用。若会话历史仍在，请从会话列表继续。" }));
@@ -186,12 +197,17 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
           }
           failures++;
           setState((s) => ({ ...s, connecting: false, error: "连接中断，正在重新连接（" + failures + "）…" }));
-          await sleep(Math.min(1000 * failures, 5000));
+          await pause(Math.min(1000 * failures, 5000));
         }
       }
     })();
-    return () => controller.abort();
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [id, ready, visible, onDenied]);
+
+  useEffect(() => {
+    term.current.options.disableStdin = state.closed;
+    if (state.closed) queue.current = "";
+  }, [state.closed]);
 
   const arrow = (dir) => send((term.current?.modes?.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + dir);
   const keys = [
@@ -201,9 +217,16 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
   ];
   const close = async () => {
     setClosing(true);
-    try { await terminals.close(id); haptic("success"); onBack(); }
-    catch (err) { if (accessDenied(err)) onDenied?.(err); else setState((s) => ({ ...s, error: err.message })); }
-    finally { setClosing(false); setAskClose(false); }
+    try {
+      await terminals.close(id);
+      if (alive.current) { haptic("success"); onBack(); }
+    } catch (err) {
+      if (!alive.current) return;
+      if (accessDenied(err)) onDenied?.(err);
+      else setActionError(err.message);
+    } finally {
+      if (alive.current) { setClosing(false); setAskClose(false); }
+    }
   };
   const Icon = kindInfo[kind]?.icon;
   return <section className="terminal-screen" aria-label={title || "终端"}>
@@ -215,7 +238,7 @@ export default function TerminalScreen({ id, title, kind, ready, visible, onBack
       <button type="button" className="icon-button" aria-label="放大字号" onClick={() => setFontSize((n) => Math.min(20, n + 1))}><Plus size={17} /></button>
       {!state.closed && <button type="button" className="icon-button" aria-label="关闭终端" onClick={() => setAskClose(true)}><X size={18} /></button>}
     </header>
-    {state.error && !state.closed && <p className="terminal-status" role="status">{state.error}</p>}
+    {(state.error || actionError) && <p className="terminal-status" role="status">{state.error || actionError}</p>}
     <div className="terminal-host" ref={host} onClick={() => term.current?.focus()} />
     {!state.closed && <div className="key-bar" role="toolbar" aria-label="快捷按键" onPointerDown={(e) => e.preventDefault()}>
       {keys.map(([label, action]) => <button key={label} type="button" aria-pressed={label === "Ctrl" ? ctrlOn : undefined}

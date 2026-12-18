@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, uploadFile } from "./api";
-import { agentPackagePath } from "./agent-accounts-state.mjs";
+import { agentPackagePath, integrationJob } from "./agent-accounts-state.mjs";
+
+// Read once even when a job ends and the environment becomes ready in the same poll.
+function useIntegrationRefresh(name, refresh, generation, vmRunning, ready, job) {
+  const previous = useRef(null);
+  const finished = integrationJob(name, job);
+  useEffect(() => {
+    const last = previous.current;
+    const force = Boolean(finished && finished !== last?.finished);
+    if (force || !last || last.vmRunning !== vmRunning || last.ready !== ready) void refresh(force);
+    previous.current = { finished, vmRunning, ready };
+  }, [refresh, vmRunning, ready, finished]);
+  useEffect(() => () => { generation.current++; previous.current = null; }, [generation]);
+}
 
 // Manages the universal Agent CLI catalog, guest installation state,
 // prerequisites, and per-agent terminal configuration without background polling.
@@ -9,7 +22,6 @@ export function useAgents({ vmRunning = false, ready = false, job = null } = {})
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
-  const lastJobId = useRef("");
 
   const refresh = useCallback(async (force = false) => {
     const request = ++generation.current;
@@ -29,25 +41,7 @@ export function useAgents({ vmRunning = false, ready = false, job = null } = {})
     }
   }, []);
 
-  useEffect(() => {
-    void refresh(false);
-    return () => { generation.current++; };
-  }, [refresh, vmRunning, ready]);
-
-  // Automatically re-probe once an agent install/uninstall or environment tools job finishes.
-  useEffect(() => {
-    if (!job || job.running || !job.id) return;
-    if (lastJobId.current === job.id) return;
-    if (
-      job.kind === "agent-install" ||
-      job.kind === "agent-uninstall" ||
-      job.kind === "environment-tools" ||
-      job.kind === "start"
-    ) {
-      lastJobId.current = job.id;
-      void refresh(true);
-    }
-  }, [job, refresh]);
+  useIntegrationRefresh("agent", refresh, generation, vmRunning, ready, job);
 
   // restore: install from the official channel and drop a pinned local package.
   const install = useCallback(async (agentId, channel, { restore = false } = {}) => {
@@ -76,6 +70,8 @@ export function useAgents({ vmRunning = false, ready = false, job = null } = {})
   const saveCustom = useCallback(async (spec) => {
     const result = await api("/agent-clis/custom", spec);
     if (result?.agents) {
+      generation.current++;
+      setLoading(false);
       setData(result);
       setError("");
     }
@@ -85,6 +81,8 @@ export function useAgents({ vmRunning = false, ready = false, job = null } = {})
   const deleteCustom = useCallback(async (id) => {
     const result = await api("/agent-clis/custom/" + encodeURIComponent(id), undefined, "DELETE");
     if (result?.agents) {
+      generation.current++;
+      setLoading(false);
       setData(result);
       setError("");
     }
@@ -127,7 +125,6 @@ export function useT3Code({ vmRunning = false, ready = false, job = null } = {})
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
-  const lastJobId = useRef("");
 
   const applyPayload = useCallback((result) => {
     if (result && typeof result === "object") {
@@ -157,24 +154,7 @@ export function useT3Code({ vmRunning = false, ready = false, job = null } = {})
     }
   }, []);
 
-  useEffect(() => {
-    void refresh();
-    return () => { generation.current++; };
-  }, [refresh, vmRunning, ready]);
-
-  useEffect(() => {
-    if (!job || job.running || !job.id) return;
-    if (lastJobId.current === job.id) return;
-    if (
-      job.kind === "t3code-install" ||
-      job.kind === "environment-tools" ||
-      job.kind === "start" ||
-      job.kind === "stop"
-    ) {
-      lastJobId.current = job.id;
-      void refresh();
-    }
-  }, [job, refresh]);
+  useIntegrationRefresh("t3code", refresh, generation, vmRunning, ready, job);
 
   const saveConfig = useCallback(async (patch) => {
     const result = await api("/t3code/config", patch);
@@ -203,6 +183,7 @@ export function useT3Code({ vmRunning = false, ready = false, job = null } = {})
   const open = useCallback(async (options = {}) => {
     const result = await api("/t3code/open", options);
     if (result && typeof result === "object") {
+      if (data) { generation.current++; setLoading(false); }
       setData((prev) => (prev ? {
         ...prev,
         running: prev.mode === "managed" ? true : prev.running,
@@ -212,7 +193,7 @@ export function useT3Code({ vmRunning = false, ready = false, job = null } = {})
       setError("");
     }
     return result;
-  }, []);
+  }, [data]);
 
   return {
     data,
@@ -249,7 +230,6 @@ export function useMagpie({ vmRunning = false, ready = false, job = null } = {})
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
-  const lastJobId = useRef("");
 
   const applyPayload = useCallback((result) => {
     if (result && typeof result === "object") {
@@ -279,25 +259,7 @@ export function useMagpie({ vmRunning = false, ready = false, job = null } = {})
     }
   }, []);
 
-  useEffect(() => {
-    void refresh(false);
-    return () => { generation.current++; };
-  }, [refresh, vmRunning, ready]);
-
-  useEffect(() => {
-    if (!job || job.running || !job.id) return;
-    if (lastJobId.current === job.id) return;
-    if (
-      job.kind === "magpie-install" ||
-      job.kind === "magpie-uninstall" ||
-      job.kind === "environment-tools" ||
-      job.kind === "start" ||
-      job.kind === "stop"
-    ) {
-      lastJobId.current = job.id;
-      void refresh(true);
-    }
-  }, [job, refresh]);
+  useIntegrationRefresh("magpie", refresh, generation, vmRunning, ready, job);
 
   const saveConfig = useCallback(async (patch) => {
     const result = await api("/magpie/config", patch);
@@ -330,6 +292,7 @@ export function useMagpie({ vmRunning = false, ready = false, job = null } = {})
   const open = useCallback(async (options = {}) => {
     const result = await api("/magpie/open", options);
     if (result && typeof result === "object") {
+      if (data) { generation.current++; setLoading(false); }
       setData((prev) => (prev ? {
         ...prev,
         running: prev.mode === "managed" ? true : prev.running,
@@ -343,7 +306,7 @@ export function useMagpie({ vmRunning = false, ready = false, job = null } = {})
       setError("");
     }
     return result;
-  }, []);
+  }, [data]);
 
   return {
     data,
@@ -383,7 +346,6 @@ export function useHerdr({ vmRunning = false, ready = false, job = null } = {}) 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
-  const lastJobId = useRef("");
 
   const applyPayload = useCallback((result) => {
     if (result && typeof result === "object") {
@@ -413,25 +375,7 @@ export function useHerdr({ vmRunning = false, ready = false, job = null } = {}) 
     }
   }, []);
 
-  useEffect(() => {
-    void refresh(false);
-    return () => { generation.current++; };
-  }, [refresh, vmRunning, ready]);
-
-  useEffect(() => {
-    if (!job || job.running || !job.id) return;
-    if (lastJobId.current === job.id) return;
-    if (
-      job.kind === "herdr-install" ||
-      job.kind === "herdr-uninstall" ||
-      job.kind === "environment-tools" ||
-      job.kind === "start" ||
-      job.kind === "stop"
-    ) {
-      lastJobId.current = job.id;
-      void refresh(true);
-    }
-  }, [job, refresh]);
+  useIntegrationRefresh("herdr", refresh, generation, vmRunning, ready, job);
 
   const saveConfig = useCallback(async (patch) => {
     const result = await api("/herdr/config", patch);
@@ -493,7 +437,6 @@ export function useOrca({ vmRunning = false, ready = false, job = null } = {}) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
-  const lastJobId = useRef("");
 
   const applyPayload = useCallback((result) => {
     if (result && typeof result === "object") {
@@ -523,25 +466,7 @@ export function useOrca({ vmRunning = false, ready = false, job = null } = {}) {
     }
   }, []);
 
-  useEffect(() => {
-    void refresh(false);
-    return () => { generation.current++; };
-  }, [refresh, vmRunning, ready]);
-
-  useEffect(() => {
-    if (!job || job.running || !job.id) return;
-    if (lastJobId.current === job.id) return;
-    if (
-      job.kind === "orca-install" ||
-      job.kind === "orca-uninstall" ||
-      job.kind === "environment-tools" ||
-      job.kind === "start" ||
-      job.kind === "stop"
-    ) {
-      lastJobId.current = job.id;
-      void refresh(true);
-    }
-  }, [job, refresh]);
+  useIntegrationRefresh("orca", refresh, generation, vmRunning, ready, job);
 
   const saveConfig = useCallback(async (patch) => {
     const result = await api("/orca/config", patch);
@@ -579,6 +504,7 @@ export function useOrca({ vmRunning = false, ready = false, job = null } = {}) {
   const open = useCallback(async (options = {}) => {
     const result = await api("/orca/open", options);
     if (result && typeof result === "object") {
+      if (data) { generation.current++; setLoading(false); }
       setData((prev) => (prev ? {
         ...prev,
         running: true,
@@ -592,7 +518,7 @@ export function useOrca({ vmRunning = false, ready = false, job = null } = {}) {
       setError("");
     }
     return result;
-  }, []);
+  }, [data]);
 
   const pair = useCallback(async (options = {}) => {
     return await api("/orca/pair", options);

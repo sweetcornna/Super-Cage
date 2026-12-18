@@ -38,10 +38,11 @@ func (s *Server) monitorProxyInterface() {
 	if err := s.closeProxyGate("物理网卡已变化，正在重新绑定代理并检查出口"); err != nil {
 		return
 	}
-	s.mu.Lock()
-	s.proxyNetworkLost = false
-	s.mu.Unlock()
-	_, _ = s.submitJob("proxy-network", s.rebindProxyInterface)
+	if _, err := s.submitJob("proxy-network", s.rebindProxyInterface); err == nil {
+		s.mu.Lock()
+		s.proxyNetworkLost = false
+		s.mu.Unlock()
+	}
 }
 
 func (s *Server) rebindProxyInterface() error {

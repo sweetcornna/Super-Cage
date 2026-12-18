@@ -320,3 +320,15 @@ test("advice about the memory setting links to 计算资源; other advice does n
     undefined,
   ]) assert.equal(adviceAction(text), "", String(text));
 });
+
+test("initialization accepts an applied automatic pool before the core starts", async () => {
+  const { needsProxySetup } = await import("./safety-state.mjs");
+  const { proxyLabel } = await import("./mobile-cli/environment-state.mjs");
+  const proxy = { active: true, mode: "auto", selected: "", auto_source_name: "订阅 A", auto_pool_count: 2 };
+  assert.equal(needsProxySetup(null, null, proxy), false);
+  assert.equal(needsProxySetup(null, null, { ...proxy, active: false }), true);
+  assert.equal(needsProxySetup(null, null, { active: true, selected: "legacy" }), false);
+  assert.equal(proxyLabel(proxy), "整份最低延迟 · 订阅 A");
+  assert.equal(proxyLabel({ ...proxy, active_node_name: "Tokyo" }), "整份最低延迟 · 订阅 A（Tokyo）");
+  assert.equal(proxyLabel({ selected_name: "legacy" }), "legacy");
+});

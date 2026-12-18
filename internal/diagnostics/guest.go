@@ -26,23 +26,31 @@ def stop(sig, _frame):
         pass
 for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(sig, stop)
+def key_state(data, active):
+    begin, end = data.rfind(b'-----BEGIN '), data.rfind(b'-----END ')
+    if begin < 0 and end < 0:
+        return active
+    return begin > end
 private_key = False
 while True:
     data = child.stdout.readline(24577)
     if not data:
         break
     if len(data) > 24576:
-        while data and not data.endswith(b'\n'):
+        overlap = b''
+        while data:
+            chunk = overlap + data
+            private_key = key_state(chunk, private_key)
+            if data.endswith(b'\n'):
+                break
+            overlap = chunk[-(len(b'-----BEGIN ') - 1):]
             data = child.stdout.readline(24577)
         print('[oversized output line omitted]', flush=True)
         continue
-    line = data.decode('utf-8', 'replace')
-    if '-----BEGIN ' in line:
-        private_key = True
-    if private_key:
-        if '-----END ' in line:
-            private_key = False
+    if private_key or b'-----BEGIN ' in data:
+        private_key = key_state(data, private_key)
         continue
+    line = data.decode('utf-8', 'replace')
     for pattern, replacement in rules:
         line = pattern.sub(lambda match: match.expand(replacement), line)
     print(line.rstrip(), flush=True)

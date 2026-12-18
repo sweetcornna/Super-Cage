@@ -571,3 +571,79 @@ test("AgentAccountsPanel asks for no model list until a picker is opened", async
   assert.deepEqual(calls.filter((url) => url.includes("/models")), [], "no model list is fetched before a picker opens");
   assert.ok(calls.every((url) => url.startsWith("/agent-clis/pi/accounts")), calls.join(", "));
 });
+
+test("ProxySettings keeps whole-source drafts distinct from the live group and applies relay hops", async (t) => {
+  const harness = createHooksHarness();
+  const calls = [];
+  let dirty;
+  const proxy = {
+    mode: "auto", active: true, running: true, revision: "r1", port: 17896,
+    selected: "", route: [], auto_source: "all", auto_source_name: "全部来源",
+    active_node: "n1", active_node_name: "One", core_available: true,
+    sources: [
+      { id: "s1", name: "First", nodes: [{ id: "n1", name: "One", type: "ss" }] },
+      { id: "s2", name: "Second", nodes: [{ id: "n2", name: "Two", type: "http" }] },
+    ],
+  };
+  const api = async (path, body) => {
+    if (path === "/proxy") return proxy;
+    calls.push({ path, body });
+    if (path === "/proxy/retest") return { revision: "r1", delays: { n1: 7 } };
+    if (path === "/status") return { job: { id: "job", running: false } };
+    return { id: "job" };
+  };
+  const { ProxySettings } = await loadJSXExports("proxy-settings.jsx", {
+    React: harness.React, api, useWindowVisibility: harness.useWindowVisibility,
+  });
+  t.after(() => harness.unmount());
+  harness.mount(ProxySettings, { status: {}, onApplied: async () => {}, onDirty: (d) => { dirty = d; } });
+  await settle();
+  const button = (name) => findNodes(harness.tree(), (n) => n.type === "button" && nodeText(n).trim() === name)[0];
+  const control = (name) => findNodes(harness.tree(), (n) => n.props?.["aria-label"] === name)[0];
+  assert.match(nodeText(harness.tree()), /整份最低延迟 · 全部来源/);
+  assert.match(nodeText(harness.tree()), /当前优选节点：One/);
+  assert.equal(dirty, false);
+  await button("重新优选").props.onClick();
+  assert.match(nodeText(harness.tree()), /7 ms/);
+  control("优选范围").props.onValueChange("s1");
+  assert.equal(dirty, true);
+  assert.equal(button("重新优选"), undefined);
+  assert.match(nodeText(harness.tree()), /整份最低延迟（First · 1 个节点）/);
+  button("应用代理").props.onClick();
+  assert.deepEqual(calls.at(-1), { path: "/proxy/auto", body: { source_id: "s1", port: 17896 } });
+  await new Promise((resolve) => setTimeout(resolve, 550));
+  button("诊断").props.onClick();
+  assert.equal(button("应用端口并重启核心").props.disabled, false);
+  button("节点").props.onClick();
+  button("单节点").props.onClick();
+  assert.equal(dirty, true);
+  button("整份最低延迟").props.onClick();
+  assert.equal(dirty, false);
+  button("链式代理").props.onClick();
+  control("最终出口").props.onValueChange("n2");
+  control("中转节点策略").props.onValueChange("fallback");
+  assert.equal(button("应用代理").props.disabled, false);
+  button("应用代理").props.onClick();
+  assert.deepEqual(calls.at(-1).body.hops, [{ relay: { strategy: "fallback", source_id: "s1" } }, { node_id: "n2" }]);
+});
+
+test("NetworkLatency samples the live exit and discards results from an earlier selection", async (t) => {
+  for (const change of [{}, { active_node: "b" }, { auto_source: "s2" }, { revision: "2" }, { mode: "single" }]) {
+    const harness = createHooksHarness();
+    const proxy = { mode: "auto", auto_source: "s", active_node: "a", active: true, running: true, revision: "1" };
+    let measured = "";
+    const api = async (path, body) => {
+      if (path === "/proxy") return measured ? { ...proxy, ...change } : proxy;
+      measured = body.node_id;
+      return { delay: 19 };
+    };
+    const { NetworkLatency } = await loadJSXExports("network-latency.jsx", {
+      React: harness.React, api, useWindowVisibility: harness.useWindowVisibility,
+    });
+    t.after(() => harness.unmount());
+    harness.mount(NetworkLatency, { enabled: true });
+    await settle();
+    assert.equal(measured, "a");
+    assert.equal(nodeText(harness.tree()).includes("19 ms"), Object.keys(change).length === 0);
+  }
+});

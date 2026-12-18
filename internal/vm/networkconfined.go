@@ -19,6 +19,9 @@ func NetworkConfined(cfg *limatype.LimaYAML) error {
 	// Only these drivers attach the VM's NIC to our host-side netstack.
 	// WSL2 and HCS have separate host-managed networking, even with no
 	// explicit networks entry, so they cannot enforce the Cage egress gate.
+	if cfg == nil {
+		return fmt.Errorf("%w: missing VM configuration", ErrNetworkOpen)
+	}
 	if cfg.VMType != nil && *cfg.VMType != limatype.QEMU && *cfg.VMType != limatype.VZ {
 		return fmt.Errorf("%w: VM driver %q does not use the confined network", ErrNetworkOpen, *cfg.VMType)
 	}

@@ -19,15 +19,17 @@ var (
 )
 
 type proxyInput struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	URL          string   `json:"url"`
-	Content      string   `json:"content"`
-	Interval     int      `json:"interval_hours"`
-	HostDownload bool     `json:"host_download"`
-	NodeID       string   `json:"node_id"`
-	NodeIDs      []string `json:"node_ids"`
-	Port         int      `json:"port"`
+	ID           string                  `json:"id"`
+	Name         string                  `json:"name"`
+	URL          string                  `json:"url"`
+	Content      string                  `json:"content"`
+	Interval     int                     `json:"interval_hours"`
+	HostDownload bool                    `json:"host_download"`
+	SourceID     string                  `json:"source_id"`
+	Hops         []managedproxy.RouteHop `json:"hops"`
+	NodeID       string                  `json:"node_id"`
+	NodeIDs      []string                `json:"node_ids"`
+	Port         int                     `json:"port"`
 	scheduled    bool
 }
 
@@ -42,9 +44,9 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	sources := []any{}
+	sources := make([]any, 0, len(p.Sources))
 	for _, src := range p.Sources {
-		nodes := []any{}
+		nodes := make([]any, 0, len(src.Nodes))
 		for _, n := range src.Nodes {
 			nodes = append(nodes, map[string]any{"id": n.ID, "name": n.Name, "type": n.Type})
 		}
@@ -56,35 +58,66 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	state, label, running, active := s.proxyState(ctx, p, cfg)
-	_, selected := p.Find(p.Selected)
+	snapshot := s.proxyState(ctx, p, cfg)
 	var version struct {
 		Version string `json:"version"`
 	}
-	if running {
+	if snapshot.running {
 		_ = managedproxy.API(ctx, s.profile, "GET", "/version", nil, &version)
 	}
 	_, coreErr := managedproxy.CorePath()
-	route, routeErr := p.Route()
+	view := snapshot.view(p)
+	view["sources"], view["port"] = sources, p.Port
+	view["core_available"], view["version"] = coreErr == nil, version.Version
+	view["bootstrap_dns"] = strings.Join(managedproxy.BootstrapDNSURLs(), "、")
+	view["udp_blocked"], view["ipv6_blocked"] = true, true
+	jsonReply(w, view)
+}
+
+type proxySnapshot struct {
+	state, label    string
+	running, active bool
+	live            managedproxy.LiveSelection
+}
+
+func (snapshot proxySnapshot) view(p managedproxy.Store) map[string]any {
+	route, err := p.Route()
+	routeError := ""
+	if err != nil && (p.IsAuto() || p.Selected != "") {
+		routeError = err.Error()
+	}
 	if route == nil {
 		route = append([]string{}, p.Chain...)
 	}
-	routeError := ""
-	if routeErr != nil && selected {
-		routeError = routeErr.Error()
+	mode, id := "single", p.Selected
+	if p.IsAuto() {
+		mode, id = managedproxy.ModeAuto, snapshot.live.NodeID
+	} else if len(route) > 1 || len(p.RouteHops) > 1 {
+		mode = "chain"
 	}
-	jsonReply(w, map[string]any{"route": route, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": p.Port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(managedproxy.BootstrapDNSURLs(), "、"), "udp_blocked": true, "ipv6_blocked": true})
+	node, _ := p.Find(id)
+	selected, _ := p.Find(p.Selected)
+	var hops any = p.RouteHops
+	if snapshot.live.Hops != nil {
+		hops = snapshot.live.Hops
+	}
+	return map[string]any{
+		"route": route, "route_error": routeError, "route_hops": hops,
+		"selected": p.Selected, "selected_name": selected.Name, "revision": p.Revision,
+		"running": snapshot.running, "active": snapshot.active, "state": snapshot.state, "state_label": snapshot.label, "network_open": snapshot.state == "ready",
+		"mode": mode, "auto_source": p.AutoSourceID(), "auto_source_name": p.AutoSourceName(), "auto_pool_count": p.AutoPoolCount(),
+		"active_node": id, "active_node_name": node.Name,
+	}
 }
 
 // proxyState is the user-facing state of the managed proxy, shared by the
 // desktop proxy page and the phone's environment view.
-func (s *Server) proxyState(ctx context.Context, p managedproxy.Store, cfg cage.Config) (state, label string, running, active bool) {
-	_, appliedErr := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
-	active = appliedErr == nil
-	running = managedproxy.Running(ctx, s.profile, p)
-	state, label = "unconfigured", "尚未配置"
-	_, selected := p.Find(p.Selected)
-	if selected {
+func (s *Server) proxyState(ctx context.Context, p managedproxy.Store, cfg cage.Config) proxySnapshot {
+	active := p.CheckApplied(cfg.ProxyURL, cfg.ProxyRevision) == nil
+	live, err := managedproxy.RunningSelection(ctx, s.profile, p)
+	running := err == nil
+	state, label := "unconfigured", "尚未配置"
+	if p.HasSelection() {
 		state, label = "unapplied", "尚未应用"
 	}
 	if active {
@@ -106,7 +139,7 @@ func (s *Server) proxyState(ctx context.Context, p managedproxy.Store, cfg cage.
 			}
 		}
 	}
-	return state, label, running, active
+	return proxySnapshot{state, label, running, active, live}
 }
 
 // networkStateLabel words the proxy state with the network explanation.
@@ -144,7 +177,7 @@ func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := r.PathValue("action")
-	allowed := map[string]bool{"import": true, "refresh": true, "edit": true, "delete": true, "select": true, "restart": true, "stop": true, "route": true}
+	allowed := map[string]bool{"import": true, "refresh": true, "edit": true, "delete": true, "select": true, "restart": true, "stop": true, "route": true, "auto": true}
 	if !allowed[action] {
 		http.NotFound(w, r)
 		return
@@ -154,15 +187,11 @@ func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.launch(w, "proxy", func() error { return s.changeProxy(action, input, &pauseVersion) })
 }
-func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
+func subscriptionClient(host bool, cfg cage.Config, p managedproxy.Store) (*http.Client, error) {
 	if host {
 		return managedproxy.BootstrapClient(), nil
 	}
-	cfg, err := loadConfig(s.configPath)
-	if err != nil {
-		return nil, err
-	}
-	if err = cfg.RequireManagedProxy(s.profile); err != nil {
+	if err := p.CheckApplied(cfg.ProxyURL, cfg.ProxyRevision); err != nil {
 		return nil, err
 	}
 	e, err := cage.NewEgress(cfg)
@@ -195,8 +224,27 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 		return managedproxy.Stop(s.profile)
 	}
-	if action == "select" || action == "restart" || action == "route" {
-		if action == "route" {
+	if action == "select" || action == "restart" || action == "route" || action == "auto" {
+		if action != "restart" {
+			p.Mode, p.AutoSource, p.Selected, p.Chain, p.RouteHops = "", "", "", nil, nil
+		}
+		if action == "auto" {
+			p.Mode, p.AutoSource = managedproxy.ModeAuto, in.SourceID
+			if in.SourceID == "" {
+				return errors.New("请选择代理来源或全部来源")
+			}
+			if err := p.ValidateSelection(); err != nil {
+				return err
+			}
+		}
+		if action == "route" && len(in.Hops) > 0 {
+			if len(in.NodeIDs) > 0 {
+				return errors.New("请只提交一种代理链配置")
+			}
+			if err := p.SetRouteHops(in.Hops); err != nil {
+				return err
+			}
+		} else if action == "route" {
 			if len(in.NodeIDs) == 0 {
 				return errors.New("请至少选择一个最终出口")
 			}
@@ -223,6 +271,8 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 		return s.applyProxy(p, cfg, resumeVersion, action != "restart")
 	}
+	wasApplied := p.CheckApplied(cfg.ProxyURL, cfg.ProxyRevision) == nil
+	wasAuto := p.IsAuto()
 	index := -1
 	for i, src := range p.Sources {
 		if src.ID == in.ID {
@@ -234,7 +284,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		if index < 0 {
 			return errors.New("订阅来源不存在")
 		}
-		if len(p.Chain) > 1 {
+		if !wasAuto && len(p.Chain) > 1 {
 			for _, id := range p.Chain {
 				for _, n := range p.Sources[index].Nodes {
 					if n.ID == id {
@@ -244,9 +294,13 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			}
 		}
 		p.Sources = append(p.Sources[:index], p.Sources[index+1:]...)
-		if _, ok := p.Find(p.Selected); !ok {
-			p.Selected = ""
-			p.Chain = nil
+		if len(p.RouteHops) > 0 {
+			if err := p.ValidateSelection(); err != nil {
+				return errors.New("当前代理链使用了该来源，请先调整代理链")
+			}
+		}
+		if !p.HasSelection() {
+			p.Selected, p.Chain, p.RouteHops, p.Mode, p.AutoSource = "", nil, nil, "", ""
 		}
 	} else if action == "edit" {
 		if index < 0 {
@@ -280,7 +334,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 		if in.URL != "" {
 			s.setMessage("正在下载节点订阅…")
-			client, e := s.subscriptionClient(in.HostDownload)
+			client, e := subscriptionClient(in.HostDownload, cfg, p)
 			if e != nil {
 				s.proxySourceFailure(in.ID, e)
 				return e
@@ -301,22 +355,16 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			return err
 		}
 		candidate := p
-		if candidate.Selected == "" {
-			candidate.Selected = candidate.Sources[0].Nodes[0].ID
-		}
-		if _, ok := candidate.Find(candidate.Selected); !ok {
+		if !candidate.IsAuto() && candidate.Selected == "" {
 			candidate.Selected = candidate.Sources[0].Nodes[0].ID
 		}
 		if err = validateProxyCore(ctx, s.profile, candidate); err != nil {
 			s.proxySourceFailure(in.ID, err)
 			return err
 		}
-		if _, ok := p.Find(p.Selected); !ok {
-			p.Selected = ""
-		}
 	}
-	if cfg.ProxyRevision != "" && cfg.ProxyURL == p.Endpoint() {
-		if p.Selected == "" {
+	if wasApplied || wasAuto && !p.IsAuto() {
+		if !p.HasSelection() {
 			if err = s.closeProxyGate("当前节点已被移除，请选择新节点"); err != nil {
 				return err
 			}
@@ -325,8 +373,15 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			}
 			return p.Save(s.profile)
 		}
+		if wasAuto && p.AutoSourceID() != managedproxy.AllSources && (action == "import" || in.ID != p.AutoSourceID()) {
+			return p.Save(s.profile)
+		}
 		if action == "refresh" && in.scheduled && !s.vmRunning() {
 			return p.Save(s.profile)
+		}
+		// An applied import or refresh validated this exact selection above.
+		if action == "import" || action == "refresh" {
+			return s.applyValidatedProxy(p, cfg, resumeVersion, false)
 		}
 		return s.applyProxy(p, cfg, resumeVersion, false)
 	}
@@ -363,7 +418,15 @@ func (s *Server) activateProxy(p managedproxy.Store, old cage.Config) (returned 
 	return s.applyProxy(p, old, nil, false)
 }
 
-func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion *uint64, selectExit bool) (returned error) {
+func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion *uint64, selectExit bool) error {
+	s.setMessage("正在验证节点配置…")
+	if err := validateProxyCore(s.operationContext(), s.profile, p); err != nil {
+		return err
+	}
+	return s.applyValidatedProxy(p, old, resumeVersion, selectExit)
+}
+
+func (s *Server) applyValidatedProxy(p managedproxy.Store, old cage.Config, resumeVersion *uint64, selectExit bool) (returned error) {
 	ctx := s.operationContext()
 	previous, err := managedproxy.Load(s.profile)
 	if err != nil {
@@ -373,10 +436,6 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 		if err := checkProxyPortOwner(s.profile, p.Port); err != nil {
 			return err
 		}
-	}
-	s.setMessage("正在验证节点配置…")
-	if err := validateProxyCore(ctx, s.profile, p); err != nil {
-		return err
 	}
 	// Changing the endpoint requires an environment restart; node-only switches
 	// keep its SSH sessions and VM alive and revoke the gate synchronously.
@@ -452,6 +511,64 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	return nil
 }
 
+// Retesting changes the live group without replacing the core or the VM.
+// Revoke an open grant before the switch and run the normal check separately.
+func (s *Server) proxyRetest(w http.ResponseWriter, r *http.Request) {
+	if !readJSON(w, r, &struct{}{}) {
+		return
+	}
+	if !s.op.TryLock() {
+		http.Error(w, errJobBusy.Error(), http.StatusConflict)
+		return
+	}
+	defer s.op.Unlock()
+	if s.busy() {
+		http.Error(w, errJobBusy.Error(), http.StatusConflict)
+		return
+	}
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	if !p.IsAuto() {
+		requestError(w, errors.New("请先应用整份最低延迟"))
+		return
+	}
+	snapshot := s.proxyState(r.Context(), p, cfg)
+	if !snapshot.running {
+		requestError(w, errProxyDelay)
+		return
+	}
+	if err := s.closeProxyGate("正在重新优选节点，等待出口检查"); err != nil {
+		requestError(w, err)
+		return
+	}
+	delays, err := managedproxy.RetestAutoGroup(r.Context(), s.profile)
+	if err != nil {
+		requestError(w, errors.New("整组测速失败，请检查节点连接后重试"))
+		return
+	}
+	id, ok := managedproxy.ActiveNode(r.Context(), s.profile, p)
+	if !ok {
+		requestError(w, errProxyDelay)
+		return
+	}
+	if snapshot.state == "ready" {
+		if _, err := s.submitJob("proxy-network", s.runSafetyCheck); err != nil {
+			requestError(w, err)
+			return
+		}
+	}
+	n, _ := p.Find(id)
+	jsonReply(w, map[string]any{"active_node": id, "active_node_name": n.Name, "delay": delays[id], "delays": delays, "revision": p.Revision})
+}
+
 func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 	var in proxyInput
 	if !readJSON(w, r, &in) {
@@ -475,13 +592,23 @@ func (s *Server) proxyNodeDelay(ctx context.Context, id string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if id == "" || id == managedproxy.Group || p.IsAuto() && id == p.SelectionKey() {
+		id = p.Selected
+		if p.IsAuto() {
+			var ok bool
+			id, ok = managedproxy.ActiveNode(ctx, s.profile, p)
+			if !ok {
+				return 0, errProxyDelay
+			}
+		}
+	}
 	if _, ok := p.Find(id); !ok {
 		return 0, errProxyNodeMissing
 	}
 	var v struct {
 		Delay int `json:"delay"`
 	}
-	if err = managedproxy.API(ctx, s.profile, "GET", "/proxies/"+url.PathEscape(id)+"/delay?timeout=5000&url="+url.QueryEscape("https://www.gstatic.com/generate_204"), nil, &v); err != nil {
+	if err = managedproxy.API(ctx, s.profile, "GET", "/proxies/"+url.PathEscape(id)+"/delay?timeout=5000&url="+url.QueryEscape(managedproxy.DelayURL), nil, &v); err != nil {
 		return 0, errProxyDelay
 	}
 	return v.Delay, nil
@@ -528,7 +655,14 @@ func (s *Server) proxyLogs(w http.ResponseWriter, r *http.Request) {
 	// Whitelisted lifecycle messages avoid publishing upstream raw log lines,
 	// which can contain subscription secrets, credentials and host paths.
 	lines := []string{"客机公网 UDP、IPv6、ICMP：阻断", "业务 DNS：经选定节点转发", "代理基础设施 DNS：" + strings.Join(managedproxy.BootstrapDNSURLs(), "、") + "（主机网络，并行查询）"}
-	if managedproxy.Running(r.Context(), s.profile, p) {
+	if p.IsAuto() {
+		lines = append(lines, "整份最低延迟 · "+p.AutoSourceName())
+	}
+	if live, err := managedproxy.RunningSelection(r.Context(), s.profile, p); err == nil {
+		if p.IsAuto() {
+			n, _ := p.Find(live.NodeID)
+			lines = append(lines, "当前优选节点："+n.Name)
+		}
 		lines = append(lines, "内置核心运行中；已读回当前节点选择")
 	} else {
 		lines = append(lines, "内置核心未就绪；不会直连回退")
@@ -597,7 +731,6 @@ func (s *Server) refreshProxySubscriptions() {
 	}
 	// Automatic refresh never opts into a host-network fallback.
 	if _, err := s.submitJob("proxy-update", func() error {
-		s.recordProxyRefreshAttempt(src.ID)
 		return s.changeProxy("refresh", proxyInput{ID: src.ID, scheduled: true}, nil)
 	}); err == nil {
 		s.recordProxyRefreshAttempt(src.ID)
@@ -619,7 +752,7 @@ func (s *Server) checkProxyHealth() {
 	p, err := managedproxy.Load(s.profile)
 	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 2*time.Second)
 	defer cancel()
-	applied := err == nil && cfg.RequireManagedProxy(s.profile) == nil
+	applied := err == nil && p.CheckApplied(cfg.ProxyURL, cfg.ProxyRevision) == nil
 	if applied && proxyCoreRunning(ctx, s.profile, p) {
 		return
 	}

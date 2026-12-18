@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/sylvinus/agent-vm/internal/guestprofile"
+	"github.com/sylvinus/agent-vm/internal/paths"
 )
 
 type runningProfile struct {
@@ -41,13 +44,18 @@ func (r runningProfile) alive() bool {
 
 func (c Config) Fingerprint() string {
 	c.ExitPolicy = c.ExitPolicy.Normalized()
-	b, _ := json.Marshal(c)
+	// GuestProfile lives in a separate file, but the safety report and the
+	// running instance must bind the same guest identity as the network.
+	b, _ := json.Marshal(struct {
+		Config
+		Guest *guestprofile.Profile `json:"guest_profile,omitempty"`
+	}{c, c.GuestProfile})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
 
 func (c Config) RecordRunning(state, name string) error {
-	if filepath.Base(name) != name {
+	if !paths.Component(name) {
 		return errors.New("invalid cage instance name")
 	}
 	dir := filepath.Join(state, "lima", name)
@@ -77,26 +85,34 @@ func (c Config) RecordRunningAt(dir string) error {
 // CheckRunning prevents a profile edit from silently leaving a running VM on
 // its previous proxy or locale. Stopping and listing remain possible.
 func (c Config) CheckRunning(state string) error {
-	files, err := filepath.Glob(filepath.Join(state, "lima", "*", "cage-running.json"))
-	if err != nil {
-		return err
-	}
-	containerRecords, err := filepath.Glob(filepath.Join(state, "container", "*", "cage-running.json"))
-	if err != nil {
-		return err
-	}
-	files = append(files, containerRecords...)
-	for _, file := range files {
-		b, err := os.ReadFile(file)
+	fingerprint := c.Fingerprint()
+	for _, runtime := range []string{"lima", "container"} {
+		root := filepath.Join(state, runtime)
+		entries, err := os.ReadDir(root)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		var r runningProfile
-		if json.Unmarshal(b, &r) != nil {
-			return errors.New("invalid running cage profile record")
-		}
-		if r.alive() && r.Fingerprint != c.Fingerprint() {
-			return fmt.Errorf("cage configuration changed while a VM is running; run cage stop before restarting")
+		for _, entry := range entries {
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(root, entry.Name(), "cage-running.json"))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			var r runningProfile
+			if json.Unmarshal(b, &r) != nil {
+				return errors.New("invalid running cage profile record")
+			}
+			if r.alive() && r.Fingerprint != fingerprint {
+				return fmt.Errorf("cage configuration changed while a VM is running; run cage stop before restarting")
+			}
 		}
 	}
 	return nil

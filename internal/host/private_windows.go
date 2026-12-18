@@ -54,12 +54,26 @@ func protectPrivate(path string, dir bool) error {
 	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, information, newOwner, nil, acl, nil)
 }
 
-func checkPrivate(path string, _ os.FileInfo) error {
-	sid, err := privateSID()
+const privateOpenFlags = 0
+
+func checkOpenedPrivate(f *os.File, _ os.FileInfo) error {
+	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
 	}
+	return checkPrivateACL(sd)
+}
+
+func checkPrivate(path string, _ os.FileInfo) error {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	return checkPrivateACL(sd)
+}
+
+func checkPrivateACL(sd *windows.SECURITY_DESCRIPTOR) error {
+	sid, err := privateSID()
 	if err != nil {
 		return err
 	}

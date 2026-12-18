@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func ap(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
@@ -236,5 +237,25 @@ func TestHostAddressDiscoveryFollowsChangesAndFailsClosed(t *testing.T) {
 	addrs, err = []net.Addr{&net.IPNet{IP: net.ParseIP("127.0.0.1")}}, nil
 	if !p.allows("tcp", dst, discover) {
 		t.Fatal("did not recover after address removal and successful discovery")
+	}
+}
+
+func TestDomainCacheOnlyTracksRestrictedAnswers(t *testing.T) {
+	ips := []net.IP{net.ParseIP("8.8.8.8")}
+	p := &Policy{}
+	p.Answered("example.org", ips)
+	if p.resolved != nil {
+		t.Fatal("default policy stored unused DNS answers")
+	}
+	p.Domains = []string{"example.org"}
+	p.Answered("example.org", ips)
+	if len(p.resolved) != 1 || p.nextExpiry.IsZero() {
+		t.Fatal("missing expiry")
+	}
+	p.nextExpiry = time.Now().Add(-time.Second)
+	p.resolved[netip.MustParseAddr("8.8.8.8")] = p.nextExpiry
+	p.Answered("example.org", []net.IP{net.ParseIP("1.1.1.1")})
+	if len(p.resolved) != 1 || p.resolved[netip.MustParseAddr("1.1.1.1")].IsZero() {
+		t.Fatal("expired answer retained")
 	}
 }

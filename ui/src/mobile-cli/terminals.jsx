@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useState } from "react";
 import { ChevronRight, FolderOpen, LoaderCircle, SquareTerminal } from "lucide-react";
+import { keepSame } from "../poll-state.mjs";
 import { ProviderMark } from "../provider-mark";
 import { Doodle } from "./doodles";
 import { InlineSelect } from "./inline-select";
@@ -33,7 +34,12 @@ export function TerminalsView({ catalog, project, onProject, terminalID, onOpen,
     const controller = new AbortController();
     let timer;
     const load = async () => {
-      try { const next = await terminals.list({ signal: controller.signal }); if (!controller.signal.aborted) { setData(next); setError(""); } }
+      try {
+        const next = await terminals.list({ signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setData(current => keepSame(current, next));
+        setError("");
+      }
       catch (err) {
         if (controller.signal.aborted) return;
         if (accessDenied(err)) { onDenied?.(err); return; }

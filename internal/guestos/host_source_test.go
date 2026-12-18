@@ -135,3 +135,42 @@ func TestLinuxCloneKeepsItsChoiceAfterBaseInstallation(t *testing.T) {
 		})
 	}
 }
+
+func TestFinishLinuxRequiresOriginalDebianImage(t *testing.T) {
+	profile := t.TempDir()
+	p := hostimage.Plan{Host: hostimage.Identity{System: "debian-13", Arch: "amd64", Version: "13"}, Version: "13", Format: "qcow2", Path: filepath.Join(profile, "image"), Digest: "sha256:" + strings.Repeat("a", 64)}
+	i := Installation{ID: uuid.New(), Version: 1, System: p.Host.System, Source: p}
+	if err := SaveInstallation(profile, i); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishLinuxInstallation(profile, i.ID); err == nil {
+		t.Fatal("implicit Debian template discarded recovery information")
+	}
+	p.Digest = "sha256:" + strings.Repeat("b", 64)
+	if err := hostimage.WriteLinuxTemplate(filepath.Join(profile, "state"), p); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishLinuxInstallation(profile, i.ID); err == nil {
+		t.Fatal("finished with a different Debian image")
+	}
+	if pending, err := LoadInstallation(profile); err != nil || pending == nil || *pending != i {
+		t.Fatal("lost original selection", err)
+	}
+}
+
+func TestReceiptBindsAppleManifest(t *testing.T) {
+	chosen := hostimage.Plan{Host: hostimage.Identity{System: MacOS, Arch: "amd64", Version: "15.8.2", Build: "24H232"}, Version: "15.8.3", Build: "24H241", Format: "pkgdmg", URL: "https://swcdn.apple.com/InstallAssistant.pkg", Bytes: 123, IntegrityURL: "https://swcdn.apple.com/manifest", IntegritySHA256: strings.Repeat("a", 64)}
+	ready := chosen
+	ready.Path = filepath.Join(t.TempDir(), "media.pkg")
+	ready.Digest = "sha256:" + strings.Repeat("b", 64)
+	if err := matchPreparedMedia(chosen, ready); err != nil {
+		t.Fatal(err)
+	}
+	ready.IntegritySHA256 = strings.Repeat("c", 64)
+	if err := matchPreparedMedia(chosen, ready); err == nil {
+		t.Fatal("accepted another integrity manifest")
+	}
+	if err := VerifyMediaDigest(t.Context(), os.DevNull, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"); err == nil {
+		t.Fatal("accepted a device as media")
+	}
+}

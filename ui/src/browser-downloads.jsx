@@ -20,6 +20,7 @@ import {
   isRemoteClient,
   runtimeURL,
 } from "./client-context.mjs";
+import { keepSame } from "./poll-state.mjs";
 import { desktopFilesPollDelay } from "./idle-poll.mjs";
 
 export function useDownloadNotifications(
@@ -104,18 +105,19 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
       timer,
       failures = 0;
     const handled = new Set();
+    const controller = new AbortController();
     let polling = false;
     const poll = async () => {
       if (disposed || !windowShown.current) return;
       polling = true;
       try {
-        const value = await api("/input/files/desktop/requests");
+        const value = await api("/input/files/desktop/requests", undefined, undefined, {}, { signal: controller.signal });
         failures = 0;
         if (!disposed)
-          setFiles({
+          setFiles(previous => keepSame(previous, {
             uploads: value.uploads || [],
             downloads: value.downloads || [],
-          });
+          }));
         for (const request of value.uploads || []) {
           if (disposed || !viewVisible.current || !nativeAvailable()) break;
           if (request.directory || (request.kind && request.kind !== "chooser") || handled.has(request.id)) continue;
@@ -161,7 +163,7 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
       } catch (error) {
         // Closing Desktop invalidates its outstanding file choosers.
         if (!disposed) {
-          setFiles((previous) => ({ ...previous, uploads: [] }));
+          setFiles(previous => previous.uploads.length ? { ...previous, uploads: [] } : previous);
           if (failures === 0 && error.status !== 409)
             status.current?.(error.message);
           failures++;
@@ -186,6 +188,7 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
     if (windowShown.current) void poll();
     return () => {
       disposed = true;
+      controller.abort();
       wake.current = null;
       pause.current = null;
       clearTimeout(timer);

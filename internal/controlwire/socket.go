@@ -50,9 +50,11 @@ type Conn struct {
 	conn net.Conn
 	r    *bufio.Reader
 
-	wmu       sync.Mutex
-	wbuf      []byte
-	closeSent bool
+	wmu           sync.Mutex
+	wbuf          []byte
+	closeSent     bool
+	deadlineMu    sync.Mutex
+	writeDeadline time.Time
 
 	// The data message being read.
 	left    int64 // unread payload of the current frame
@@ -294,6 +296,9 @@ func (m messageReader) Read(p []byte) (int, error) {
 		}
 		op, err := c.nextFrame()
 		if err != nil {
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
 			return 0, c.fail(err)
 		}
 		if op != opContinuation {
@@ -315,7 +320,12 @@ func (m messageReader) Read(p []byte) (int, error) {
 }
 
 // SetWriteDeadline bounds the writes that follow.
-func (c *Conn) SetWriteDeadline(t time.Time) error { return c.conn.SetWriteDeadline(t) }
+func (c *Conn) SetWriteDeadline(t time.Time) error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	c.writeDeadline = t
+	return c.conn.SetWriteDeadline(t)
+}
 
 // WriteMessage sends one data message in one masked frame.
 func (c *Conn) WriteMessage(op int, data []byte) error {
@@ -345,7 +355,13 @@ func (c *Conn) writeControl(op int, payload []byte) error {
 		c.closeSent = true
 	}
 	_ = c.conn.SetWriteDeadline(time.Now().Add(controlWriteWait))
-	return c.writeFrame(op, payload)
+	err := c.writeFrame(op, payload)
+	// A pong's short timeout must not expire the next data write. Restore
+	// the latest caller deadline, including changes made during the pong.
+	c.deadlineMu.Lock()
+	_ = c.conn.SetWriteDeadline(c.writeDeadline)
+	c.deadlineMu.Unlock()
+	return err
 }
 
 // writeFrame masks payload into the reused write buffer; wmu is held.

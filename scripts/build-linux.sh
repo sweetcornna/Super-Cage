@@ -23,9 +23,13 @@ stage=$(mktemp -d "$PWD/_output/linux-amd64/build.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/app"
 mkdir -p "$app/licenses/mihomo"
+pkg_flags=$(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0)
+# pkg-config backslash-escapes spaces in paths. Consume those escapes here.
+# shellcheck disable=SC2162
+read -a flags <<< "$pkg_flags"
 cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
   "-DCAGE_VERSION=\"$version\"" desktop/linux/cage-desktop.c \
-  $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0) \
+  "${flags[@]}" \
   -o "$app/cage-desktop"
 install -m 755 _output/bin/cage "$app/cage"
 install -m 755 _output/bin/cage-attach "$app/cage-attach"

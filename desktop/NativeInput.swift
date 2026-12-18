@@ -1,5 +1,6 @@
 import AppKit
 import WebKit
+import IOKit.hidsystem
 
 // Owns only the host's marked text. The guest owns the document and selection.
 // The invisible NSView supplies the real remote caret to the input manager.
@@ -96,9 +97,25 @@ final class CageNativeInput: NSView, NSTextInputClient {
     }
     override func keyUp(with event: NSEvent) { sendKey(event, down: false) }
     override func flagsChanged(with event: NSEvent) {
-        let flags: [UInt16: NSEvent.ModifierFlags] = [54: .command, 55: .command,
-            56: .shift, 60: .shift, 57: .capsLock, 58: .option, 61: .option, 59: .control, 62: .control]
-        if let flag = flags[event.keyCode] { sendKey(event, down: event.modifierFlags.contains(flag)) }
+        // The aggregate flag stays set when the other side is still held.
+        let flags = event.modifierFlags
+        func pressed(_ flag: NSEvent.ModifierFlags, _ opposite: Int32, _ own: Int32) -> Bool {
+            flags.contains(flag) && (flags.rawValue & UInt(opposite) == 0 || flags.rawValue & UInt(own) != 0)
+        }
+        let down: Bool
+        switch event.keyCode {
+        case 54: down = pressed(.command, NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK)
+        case 55: down = pressed(.command, NX_DEVICERCMDKEYMASK, NX_DEVICELCMDKEYMASK)
+        case 56: down = pressed(.shift, NX_DEVICERSHIFTKEYMASK, NX_DEVICELSHIFTKEYMASK)
+        case 60: down = pressed(.shift, NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK)
+        case 58: down = pressed(.option, NX_DEVICERALTKEYMASK, NX_DEVICELALTKEYMASK)
+        case 61: down = pressed(.option, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK)
+        case 59: down = pressed(.control, NX_DEVICERCTLKEYMASK, NX_DEVICELCTLKEYMASK)
+        case 62: down = pressed(.control, NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK)
+        case 57: down = flags.contains(.capsLock)
+        default: return
+        }
+        sendKey(event, down: down)
     }
 
     private func sendKey(_ event: NSEvent, down: Bool, text: String? = nil) {

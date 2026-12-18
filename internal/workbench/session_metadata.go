@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -15,8 +16,8 @@ type sessionMetadataInput struct {
 }
 
 func (s *Server) updateSessionMetadata(id string, input sessionMetadataInput, requestContext context.Context) (mobileSession, error) {
-	if !s.op.TryLock() {
-		return mobileSession{}, errTerminalBusy
+	if err := s.op.LockContext(requestContext); err != nil {
+		return mobileSession{}, err
 	}
 	defer s.op.Unlock()
 	if input.Title == nil && input.Pinned == nil {
@@ -29,7 +30,9 @@ func (s *Server) updateSessionMetadata(id string, input sessionMetadataInput, re
 		}
 		input.Title = &title
 	}
-	s.conversationMu.Lock()
+	if err := s.conversationMu.LockContext(requestContext); err != nil {
+		return mobileSession{}, err
+	}
 	defer s.conversationMu.Unlock()
 	if requestContext != nil {
 		s.account.mu.Lock()
@@ -68,7 +71,7 @@ func (s *Server) updateSessionMetadata(id string, input sessionMetadataInput, re
 }
 
 // Archive state belongs to the shared catalog and survives terminal exits.
-func (s *Server) setSessionArchived(id string, archived bool, requestContext context.Context) error {
+func (s *Server) setSessionArchived(id string, archived, fromPhone bool, requestContext context.Context) error {
 	if requestContext != nil && requestContext.Err() != nil {
 		return requestContext.Err()
 	}
@@ -83,7 +86,9 @@ func (s *Server) setSessionArchived(id string, archived bool, requestContext con
 	// (below); a restore or another archive waits for it, so it never stops
 	// a turn started after the restore.
 	for {
-		s.op.Lock()
+		if err := s.op.LockContext(wait); err != nil {
+			return err
+		}
 		m.mu.Lock()
 		pending := m.archiveStops[id]
 		m.mu.Unlock()
@@ -96,6 +101,12 @@ func (s *Server) setSessionArchived(id string, archived bool, requestContext con
 		case <-wait.Done():
 			return wait.Err()
 		}
+	}
+	// Check under the same lock as desktop opens. A terminal can appear
+	// while a phone archive waits, and only the desktop may close it.
+	if archived && fromPhone && s.terminals.boundCodex(id) != nil {
+		s.op.Unlock()
+		return errCodexDesktopTerminal
 	}
 	connection, stopping, err := s.setSessionArchivedLocked(id, archived, requestContext)
 	if err != nil || stopping == nil {
@@ -134,7 +145,9 @@ func (s *Server) setSessionArchivedLocked(id string, archived bool, requestConte
 	if requestContext != nil && requestContext.Err() != nil {
 		return "", nil, requestContext.Err()
 	}
-	s.conversationMu.Lock()
+	if err := s.conversationMu.LockContext(requestContext); err != nil {
+		return "", nil, err
+	}
 	defer s.conversationMu.Unlock()
 	m := &s.mobileCLI
 	if requestContext != nil {
@@ -258,12 +271,13 @@ func (s *Server) changeSessionArchive(w http.ResponseWriter, r *http.Request, ar
 	if !readJSON(w, r, &input) {
 		return
 	}
-	// The phone may watch and stop a desktop Codex session, never close it.
-	if archived && view.Provider == codexProvider && strings.HasPrefix(r.URL.Path, "/api/mobile/") && s.terminals.boundCodex(view.ID) != nil {
-		http.Error(w, errCodexDesktopTerminal.Error(), http.StatusConflict)
+	phone := strings.HasPrefix(r.URL.Path, "/api/mobile/")
+	err := s.setSessionArchived(view.ID, archived, phone, r.Context())
+	if errors.Is(err, errCodexDesktopTerminal) {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	if err := s.setSessionArchived(view.ID, archived, r.Context()); err != nil {
+	if err != nil {
 		requestError(w, err)
 		return
 	}
@@ -290,11 +304,13 @@ func (s *Server) mobilePurgeSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) purgeSession(ctx context.Context, id string) error {
-	if !s.op.TryLock() {
-		return errTerminalBusy
+	if err := s.op.LockContext(ctx); err != nil {
+		return err
 	}
 	defer s.op.Unlock()
-	s.conversationMu.Lock()
+	if err := s.conversationMu.LockContext(ctx); err != nil {
+		return err
+	}
 	defer s.conversationMu.Unlock()
 	s.account.mu.Lock()
 	authorized := s.mobileAuthorized(ctx)
@@ -403,7 +419,7 @@ func (s *Server) terminalSessionMetadata(w http.ResponseWriter, r *http.Request)
 	if !readJSON(w, r, &input) {
 		return
 	}
-	view, err := s.updateSessionMetadata(id, input, nil)
+	view, err := s.updateSessionMetadata(id, input, r.Context())
 	if err != nil {
 		requestError(w, err)
 		return
@@ -426,7 +442,7 @@ func (s *Server) terminalSummaries() []map[string]any {
 			continue
 		}
 		item["custom_title"], item["pinned"], item["metadata_set"] = record.CustomTitle, record.Pinned, record.MetadataSet
-		item["title"] = record.snapshot().Title
+		item["title"] = cmp.Or(record.CustomTitle, record.Title)
 		if s.macOSLegacyWorkspace(record) != "" {
 			item["workspace_notice"] = macOSLegacyWorkspaceNotice
 		}

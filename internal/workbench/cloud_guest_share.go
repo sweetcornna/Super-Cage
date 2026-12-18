@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"regexp"
 	"runtime"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -45,19 +43,6 @@ func (s *Server) clientMountWorkspace(path string) (string, error) {
 		return path, nil
 	}
 	return "", errClientMountGone
-}
-
-func (s *Server) appendClientMounts(paths []string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var live []string
-	for path, mount := range s.clientMounts {
-		if mount.live() && !slices.Contains(paths, path) {
-			live = append(live, path)
-		}
-	}
-	sort.Strings(live)
-	return append(paths, live...)
 }
 
 func (s *Server) closeClientMounts() {

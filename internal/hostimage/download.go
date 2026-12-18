@@ -65,19 +65,19 @@ func (r *progressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func verify(ctx context.Context, path string, plan Plan, output io.Writer, transport http.RoundTripper) (string, error) {
+func verify(ctx context.Context, path string, plan *Plan, output io.Writer, transport http.RoundTripper) error {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer file.Close()
 	before, err := file.Stat()
 	if err != nil {
-		return "", err
+		return err
 	}
 	if !before.Mode().IsRegular() || (plan.Bytes > 0 && before.Size() != plan.Bytes) ||
 		(plan.Modified != 0 && before.ModTime().UnixNano() != plan.Modified) {
-		return "", errors.New("本机镜像在选择后发生变化，请重新检查")
+		return errors.New("本机镜像在选择后发生变化，请重新检查")
 	}
 	digest := plan.Digest
 	if digest == "" {
@@ -85,32 +85,33 @@ func verify(ctx context.Context, path string, plan Plan, output io.Writer, trans
 	}
 	hasher, err := digestHash(digest)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if _, err = io.Copy(hasher, &progressReader{ctx: ctx, reader: file, out: output, total: before.Size(), activity: "校验系统材料", system: plan.Host.System}); err != nil {
-		return "", err
-	}
-	after, err := file.Stat()
-	current, pathErr := os.Stat(path)
-	if err != nil || pathErr != nil || !os.SameFile(before, current) || after.Size() != before.Size() || after.ModTime() != before.ModTime() {
-		return "", errors.New("校验期间系统镜像发生变化，请重新检查")
+		return err
 	}
 	actual := strings.SplitN(digest, ":", 2)[0] + ":" + hex.EncodeToString(hasher.Sum(nil))
-	if plan.Digest != "" && actual != plan.Digest {
-		return "", errors.New("系统镜像摘要不匹配，请重新选择或重新下载")
+	if plan.Digest != "" && !strings.EqualFold(actual, plan.Digest) {
+		return errors.New("系统镜像摘要不匹配，请重新选择或重新下载")
 	}
 	if plan.Format == "ipsw" {
 		version, build, err := macImageIdentity(path)
 		if err != nil || version != plan.Version || build != plan.Build {
-			return "", errors.New("恢复镜像内容与已选择的 macOS 版本不一致")
+			return errors.New("恢复镜像内容与已选择的 macOS 版本不一致")
 		}
 	}
 	if plan.Format == "pkgdmg" {
-		if err := verifyIntelPackage(ctx, path, plan, transport); err != nil {
-			return "", err
+		if err := verifyIntelPackage(ctx, path, *plan, transport); err != nil {
+			return err
 		}
 	}
-	return actual, nil
+	after, err := file.Stat()
+	current, pathErr := os.Stat(path)
+	if err != nil || pathErr != nil || !os.SameFile(before, current) || after.Size() != before.Size() || after.ModTime() != before.ModTime() {
+		return errors.New("校验期间系统镜像发生变化，请重新检查")
+	}
+	plan.Digest, plan.Bytes, plan.Modified = actual, before.Size(), before.ModTime().UnixNano()
+	return nil
 }
 
 // Prepare verifies existing media or resumes the exact pinned download. Only a
@@ -124,16 +125,10 @@ func Prepare(ctx context.Context, cache string, plan Plan, output io.Writer, tra
 	}
 	if plan.Path != "" {
 		fmt.Fprintln(output, "正在校验系统镜像…")
-		digest, err := verify(ctx, plan.Path, plan, output, transport)
+		err := verify(ctx, plan.Path, &plan, output, transport)
 		if err != nil {
 			return Plan{}, err
 		}
-		plan.Digest = digest
-		info, err := os.Stat(plan.Path)
-		if err != nil {
-			return Plan{}, err
-		}
-		plan.Bytes, plan.Modified = info.Size(), info.ModTime().UnixNano()
 		return plan, Save(cache, plan)
 	}
 	if err := os.MkdirAll(cache, 0700); err != nil {
@@ -166,19 +161,11 @@ func Prepare(ctx context.Context, cache string, plan Plan, output io.Writer, tra
 		return Plan{}, err
 	}
 	partial := final + ".partial"
-	if info, err := root.Lstat(partial); err == nil && !info.Mode().IsRegular() {
-		return Plan{}, errors.New("未完成的系统下载路径无效")
-	}
-	file, err := root.OpenFile(partial, os.O_CREATE|os.O_RDWR, 0600)
+	file, offset, err := OpenPartial(root, partial)
 	if err != nil {
 		return Plan{}, err
 	}
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return Plan{}, err
-	}
-	offset := info.Size()
 	if plan.Bytes > 0 && offset > plan.Bytes {
 		if err = file.Close(); err != nil {
 			return Plan{}, err
@@ -206,7 +193,7 @@ func Prepare(ctx context.Context, cache string, plan Plan, output io.Writer, tra
 	if err = file.Close(); err != nil {
 		return Plan{}, err
 	}
-	digest, err := verify(ctx, filepath.Join(cache, partial), plan, output, transport)
+	err = verify(ctx, filepath.Join(cache, partial), &plan, output, transport)
 	if err != nil {
 		// Preserve the failed download for diagnosis. A new attempt can resume
 		// into a new partial file, without reusing corrupt bytes.
@@ -215,16 +202,49 @@ func Prepare(ctx context.Context, cache string, plan Plan, output io.Writer, tra
 		}
 		return Plan{}, err
 	}
-	plan.Digest = digest
 	if err = root.Rename(partial, final); err != nil {
 		return Plan{}, err
 	}
-	info, err = root.Stat(final)
-	if err != nil {
-		return Plan{}, err
-	}
-	plan.Path, plan.Modified, plan.Bytes = filepath.Join(cache, final), info.ModTime().UnixNano(), info.Size()
+	plan.Path = filepath.Join(cache, final)
 	return plan, Save(cache, plan)
+}
+
+// OpenPartial opens a resumable image without following a cache link or
+// allowing a truncate/write to modify another name for the same file.
+func OpenPartial(root *os.Root, name string) (*os.File, int64, error) {
+	if info, err := root.Lstat(name); err == nil && !info.Mode().IsRegular() {
+		return nil, 0, errors.New("未完成的系统下载路径无效")
+	}
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR|partialOpenFlags, 0600)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := file.Stat()
+	if err == nil && (!info.Mode().IsRegular() || !singleLink(file, info)) {
+		err = errors.New("未完成的系统下载文件必须是独立的普通文件")
+	}
+	if err != nil {
+		file.Close()
+		return nil, 0, err
+	}
+	return file, info.Size(), nil
+}
+
+// ResumeSize validates the response to a bytes=offset- request. If the
+// catalog omitted the size, the range total still binds the completed file.
+func ResumeSize(response *http.Response, offset, expected int64) (int64, error) {
+	var start, end, total int64
+	value := response.Header.Get("Content-Range")
+	if len(response.Header.Values("Content-Range")) != 1 {
+		return 0, errors.New("服务器返回的续传范围无效")
+	}
+	if _, err := fmt.Sscanf(value, "bytes %d-%d/%d", &start, &end, &total); err != nil ||
+		value != fmt.Sprintf("bytes %d-%d/%d", start, end, total) ||
+		start != offset || total <= start || total > 64<<30 || end != total-1 ||
+		(expected > 0 && total != expected) || (response.ContentLength >= 0 && response.ContentLength != total-start) {
+		return 0, errors.New("服务器返回的续传范围与原镜像不一致")
+	}
+	return total, nil
 }
 
 func download(ctx context.Context, plan Plan, file *os.File, offset int64, output io.Writer, transport http.RoundTripper) error {
@@ -256,10 +276,9 @@ func download(ctx context.Context, plan Plan, file *os.File, offset int64, outpu
 			return err
 		}
 	case http.StatusPartialContent:
-		var start, end, total int64
-		if _, err = fmt.Sscanf(response.Header.Get("Content-Range"), "bytes %d-%d/%d", &start, &end, &total); err != nil ||
-			start != offset || end < start || (plan.Bytes > 0 && total != plan.Bytes) {
-			return errors.New("服务器返回的续传范围与原镜像不一致")
+		plan.Bytes, err = ResumeSize(response, offset, plan.Bytes)
+		if err != nil {
+			return err
 		}
 	default:
 		return fmt.Errorf("系统下载返回 HTTP %d", response.StatusCode)
@@ -275,7 +294,7 @@ func download(ctx context.Context, plan Plan, file *os.File, offset int64, outpu
 	if err != nil {
 		return err
 	}
-	if offset+count > limit || (plan.Bytes > 0 && offset+count != plan.Bytes) {
+	if count == 0 || offset+count > limit || (plan.Bytes > 0 && offset+count != plan.Bytes) {
 		return errors.New("下载的系统材料大小不匹配")
 	}
 	return nil

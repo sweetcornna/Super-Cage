@@ -112,7 +112,10 @@ func (p Plan) Validate() error {
 		if err := trustedURL(p.URL, p.Host.System); err != nil {
 			return err
 		}
-		if _, err := digestHash(p.Digest); err != nil && !(p.Format == "pkgdmg" && p.Digest == "") {
+	}
+	// Local prepared media also use the digest as a cache filename.
+	if p.Digest != "" || (p.URL != "" && p.Format != "pkgdmg") {
+		if _, err := digestHash(p.Digest); err != nil {
 			return err
 		}
 	}
@@ -175,20 +178,40 @@ func metadata(ctx context.Context, client *http.Client, address string, out any)
 	return json.Unmarshal(data, out)
 }
 
+// Catalog metadata determines the digest and URL of the installation image.
+// Keep redirect targets within the original provider's metadata service.
+func catalogRedirect(req *http.Request, via []*http.Request) error {
+	u, origin := req.URL, via[0].URL
+	if len(via) >= 10 || u.User != nil || u.Port() != "" || u.Fragment != "" || u.Scheme != "https" && !(origin.Scheme == "http" && u.Scheme == "http") {
+		return errors.New("invalid system catalog redirect")
+	}
+	if u.Host == origin.Host {
+		return nil
+	}
+	switch origin.Host {
+	case "swscan.apple.com", "swdist.apple.com", "swcdn.apple.com":
+		if u.Host == "swscan.apple.com" || u.Host == "swdist.apple.com" || u.Host == "swcdn.apple.com" {
+			return nil
+		}
+	default:
+		if microsoftCatalogHost(origin.Host) && microsoftCatalogHost(u.Host) {
+			return nil
+		}
+	}
+	return errors.New("untrusted system catalog redirect")
+}
+
 // Resolve first reuses previously verified media metadata. Template is the
 // application's bundled, pinned Linux image list, supplied by its owner.
 func Resolve(ctx context.Context, identity Identity, cache, downloads string, template []byte, transport http.RoundTripper) (Plan, error) {
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: catalogRedirect}
 	if plan, err := Load(cache); err == nil && plan.Host == identity {
-		if plan.Path != "" && usableFile(plan.Path, plan.Bytes) {
-			info, _ := os.Stat(plan.Path)
-			if info.ModTime().UnixNano() == plan.Modified {
-				return plan, nil
-			}
+		if info := usableFile(plan.Path, plan.Bytes); info != nil && info.ModTime().UnixNano() == plan.Modified {
+			return plan, nil
 		}
-		if path := plan.CachedPath(cache); usableFile(path, plan.Bytes) {
+		path := plan.CachedPath(cache)
+		if info := usableFile(path, plan.Bytes); info != nil {
 			plan.Path = path
-			info, _ := os.Stat(path)
 			plan.Modified = info.ModTime().UnixNano()
 			return plan, plan.Validate()
 		}
@@ -213,9 +236,11 @@ func Resolve(ctx context.Context, identity Identity, cache, downloads string, te
 	if err != nil {
 		return Plan{}, err
 	}
+	if err := plan.Validate(); err != nil {
+		return Plan{}, err
+	}
 	for _, candidate := range []string{plan.CachedPath(cache), filepath.Join(downloads, filepath.Base(plan.URL))} {
-		if usableFile(candidate, plan.Bytes) {
-			info, _ := os.Stat(candidate)
+		if info := usableFile(candidate, plan.Bytes); info != nil {
 			plan.Path, plan.Modified = candidate, info.ModTime().UnixNano()
 			if plan.Bytes == 0 {
 				plan.Bytes = info.Size()
@@ -226,9 +251,12 @@ func Resolve(ctx context.Context, identity Identity, cache, downloads string, te
 	return plan, plan.Validate()
 }
 
-func usableFile(path string, size int64) bool {
+func usableFile(path string, size int64) os.FileInfo {
 	info, err := os.Lstat(path)
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0 && (size == 0 || info.Size() == size)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || size != 0 && info.Size() != size {
+		return nil
+	}
+	return info
 }
 
 func macCatalog(ctx context.Context, client *http.Client, host Identity) (Plan, error) {
@@ -341,7 +369,7 @@ func (p Plan) RemainingBytes(cache string) int64 {
 	if p.Path != "" {
 		return 0
 	}
-	if usableFile(p.CachedPath(cache), p.Bytes) {
+	if usableFile(p.CachedPath(cache), p.Bytes) != nil {
 		return 0
 	}
 	info, err := os.Lstat(p.CachedPath(cache) + ".partial")
@@ -380,10 +408,14 @@ func Load(cache string) (Plan, error) {
 		return plan, err
 	}
 	defer file.Close()
-	decoder := json.NewDecoder(io.LimitReader(file, 32<<10))
+	input := &io.LimitedReader{R: file, N: (32 << 10) + 1}
+	decoder := json.NewDecoder(input)
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(&plan); err != nil {
 		return plan, err
+	}
+	if decoder.Decode(new(any)) != io.EOF || input.N == 0 {
+		return Plan{}, errors.New("系统来源记录格式无效")
 	}
 	return plan, plan.Validate()
 }

@@ -80,12 +80,26 @@ type toolOutcome struct {
 	TaskID           string `json:"task_id"`
 }
 
+// Limit display fields without converting a whole tool input to []rune.
+func detailField(raw json.RawMessage, limit int) string {
+	var value string
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	value = strings.TrimSpace(value)
+	for i := range value {
+		if limit == 0 {
+			return strings.Clone(value[:i])
+		}
+		limit--
+	}
+	return value
+}
+
 func toolDetail(input map[string]json.RawMessage) string {
 	for _, key := range []string{"description", "subject", "file_path", "pattern", "query", "skill", "subagent_type"} {
-		var value string
-		if json.Unmarshal(input[key], &value) == nil && strings.TrimSpace(value) != "" {
-			runes := []rune(strings.TrimSpace(value))
-			return string(runes[:min(len(runes), 160)])
+		if detail := detailField(input[key], 160); detail != "" {
+			return detail
 		}
 	}
 	return ""
@@ -105,9 +119,14 @@ func messageBlocks(line []byte) ([]toolBlock, string, toolOutcome, bool) {
 		return nil, "", toolOutcome{}, false
 	}
 	var outcome toolOutcome
-	if len(msg.Camel) == 0 || json.Unmarshal(msg.Camel, &outcome) != nil {
-		if len(msg.Snake) > 0 {
-			_ = json.Unmarshal(msg.Snake, &outcome)
+	for _, raw := range []json.RawMessage{msg.Camel, msg.Snake} {
+		if len(raw) == 0 {
+			continue
+		}
+		var parsed toolOutcome
+		if json.Unmarshal(raw, &parsed) == nil {
+			outcome = parsed
+			break
 		}
 	}
 	blocks, text, ok := messageContent(msg.Message.Content)
@@ -117,7 +136,7 @@ func messageBlocks(line []byte) ([]toolBlock, string, toolOutcome, bool) {
 // Both messages and tool results may contain plain text or content blocks.
 func messageContent(content json.RawMessage) ([]toolBlock, string, bool) {
 	var blocks []toolBlock
-	if json.Unmarshal(content, &blocks) == nil {
+	if len(content) != 0 && content[0] != '"' && json.Unmarshal(content, &blocks) == nil {
 		var text []string
 		for _, b := range blocks {
 			if b.Type == "text" {
@@ -142,7 +161,7 @@ func updateTools(tools []ToolActivity, role string, line []byte) ([]ToolActivity
 		for i := range tools {
 			if state != "" && tools[i].Kind != "" && (tools[i].ID == tool || task != "" && tools[i].task == task) {
 				// An agent notifies each time it stops; the latest notice holds.
-				tools[i].State, tools[i].EndedAt = state, stamp()
+				tools[i].State, tools[i].EndedAt, tools[i].Now = state, stamp(), nil
 				changed = true
 				break
 			}
@@ -200,11 +219,7 @@ func launchedTool(b toolBlock) ToolActivity {
 		if background {
 			tool.Kind = "background_agent"
 		}
-		var kind string
-		if json.Unmarshal(b.Input["subagent_type"], &kind) == nil && strings.TrimSpace(kind) != "" {
-			runes := []rune(strings.TrimSpace(kind))
-			tool.AgentType = string(runes[:min(len(runes), 64)])
-		}
+		tool.AgentType = detailField(b.Input["subagent_type"], 64)
 	case b.Name == "Bash" && background:
 		tool.Kind, tool.State, tool.StartedAt = "background_command", "running", stamp()
 	case b.Name == "Bash":
@@ -231,7 +246,7 @@ func settleLaunch(tools []ToolActivity, i int, b toolBlock, outcome toolOutcome)
 		}
 		for j := range tools {
 			if !b.IsError && target != "" && tools[j].task == target && tools[j].State == "running" {
-				tools[j].State, tools[j].EndedAt = "stopped", stamp()
+				tools[j].State, tools[j].EndedAt, tools[j].Now = "stopped", stamp(), nil
 			}
 		}
 		return
@@ -262,7 +277,7 @@ func settleLaunch(tools []ToolActivity, i int, b toolBlock, outcome toolOutcome)
 		if (outcome.Status == "async_launched" || outcome.IsAsync) && !b.IsError {
 			return
 		}
-		tool.State, tool.EndedAt = "completed", stamp()
+		tool.State, tool.EndedAt, tool.Now = "completed", stamp(), nil
 		if b.IsError {
 			tool.State = "failed"
 		}
@@ -275,8 +290,11 @@ func updateChild(tools []ToolActivity, parent string, line []byte) ([]ToolActivi
 	i := slices.IndexFunc(tools, func(tool ToolActivity) bool {
 		return tool.ID == parent && (tool.Kind == "subagent" || tool.Kind == "background_agent") && tool.State == "running"
 	})
+	if i < 0 {
+		return tools, false
+	}
 	blocks, _, _, ok := messageBlocks(line)
-	if i < 0 || !ok {
+	if !ok {
 		return tools, false
 	}
 	changed := false

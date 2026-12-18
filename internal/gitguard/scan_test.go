@@ -101,7 +101,17 @@ func (b *box) compare(name string) []string {
 	b.t.Helper()
 	b.useEnv()
 	refs := mounts.Refs(b.home, bashref.Root(), b.state, b.home+"/.lima")
-	shares := Shares(b.proj, mounts.RWDirs(mounts.Entries(b.volumes, b.proj, b.home, refs, io.Discard)))
+	rw := mounts.RWDirs(mounts.Entries(b.volumes, b.proj, b.home, refs, io.Discard))
+	if name == "git's own config in a volume" {
+		// mounts.Entries now refuses sharing XDG_CONFIG_HOME as a credential location;
+		// assert that refusal, then pass the share directly to compare gitguard.Scan
+		// against the recorded 0.2 bash oracle.
+		if len(rw) != 0 {
+			b.t.Fatalf("mounts.Entries unexpectedly shared XDG_CONFIG_HOME: %v", rw)
+		}
+		rw = []string{b.sb + "/teamtools"}
+	}
+	shares := Shares(b.proj, rw)
 	got := Scan(context.Background(), shares, b.home).Lines()
 	r := bashref.Run(b.t, "", b.env(), "_agent_vm_git_scan", b.proj)
 	// 0.2 named the project ".".

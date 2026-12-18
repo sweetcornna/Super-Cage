@@ -371,3 +371,53 @@ func TestWindowsCLILongStderrDoesNotFailSuccessfulRequest(t *testing.T) {
 		t.Fatalf("helper warning broke a successful response: %v", err)
 	}
 }
+
+func TestWindowsTerminalRequestsWaitForOperation(t *testing.T) {
+	s, record, _ := windowsMobileFixture(t)
+	t.Cleanup(s.terminals.close)
+	t.Setenv("CAGE_WINDOWS_TERMINAL_RELAY_CAPTURE", filepath.Join(t.TempDir(), "launch.json"))
+	for _, path := range []string{"/api/terminals", "/api/cli/sessions/" + record.ID + "/open"} {
+		r := httptest.NewRequest(http.MethodPost, s.origin+path, strings.NewReader("{}"))
+		r.Header.Set("Origin", s.origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
+		r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+		s.op.Lock()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			s.handler().ServeHTTP(w, r)
+			done <- w
+		}()
+		select {
+		case w := <-done:
+			s.op.Unlock()
+			t.Fatalf("%s did not queue: %d %s", path, w.Code, w.Body)
+		case <-time.After(100 * time.Millisecond):
+		}
+		s.mu.Lock()
+		s.preferences.Workspace = record.Workspace
+		s.mu.Unlock()
+		if strings.HasSuffix(path, "/open") {
+			s.mobileCLI.mu.Lock()
+			latest, err := s.mobileCLI.record(s.profile, record.ID)
+			if err == nil {
+				latest.CustomTitle = "updated while queued"
+				err = writePrivate(mobileRecordPath(s.profile, record.ID), latest)
+			}
+			s.mobileCLI.mu.Unlock()
+			if err != nil {
+				s.op.Unlock()
+				t.Fatal(err)
+			}
+		}
+		s.op.Unlock()
+		w := <-done
+		if w.Code != 200 || strings.HasSuffix(path, "/open") && !strings.Contains(w.Body.String(), "updated while queued") {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if got := s.terminals.snapshot(); len(got) != 2 {
+		t.Fatalf("expected a shell and a Claude terminal, got %v", got)
+	}
+}

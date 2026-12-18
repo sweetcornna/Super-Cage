@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -536,31 +537,40 @@ func (s *Server) setProjectError(path string, err error) {
 	}
 }
 
-// The saved directory grants are the project list. Retain a legacy current
-// selection as an ordinary project, without granting the transfer directory.
 func (s *Server) projectPaths() ([]string, error) {
-	var saved sharedProjects
-	if b, err := os.ReadFile(filepath.Join(s.profile, "projects.json")); err == nil {
-		if err = json.Unmarshal(b, &saved); err != nil {
-			return nil, err
-		}
-	} else if !os.IsNotExist(err) {
+	saved, err := s.readSharedProjects()
+	if err != nil {
 		return nil, err
 	}
-	paths := []string{}
-	s.mu.Lock()
-	current := s.preferences.Workspace
-	s.mu.Unlock()
-	for _, path := range append(saved.Paths, current) {
-		found := path == ""
-		for _, existing := range paths {
-			found = found || path == existing
-		}
-		if !found {
+	paths, _ := s.projectGrants(saved.Paths)
+	return paths, nil
+}
+
+// Retain the legacy current selection as a grant. The transfer directory
+// isn't a project. Live client mounts follow the saved paths in name order.
+func (s *Server) projectGrants(saved []string) ([]string, map[string]bool) {
+	paths := make([]string, 0, len(saved)+1)
+	granted := make(map[string]bool, len(saved)+1)
+	add := func(path string) {
+		if path != "" && !granted[path] {
 			paths = append(paths, path)
+			granted[path] = true
 		}
 	}
-	return s.appendClientMounts(paths), nil
+	for _, path := range saved {
+		add(path)
+	}
+	s.mu.Lock()
+	add(s.preferences.Workspace)
+	firstMount := len(paths)
+	for path, mount := range s.clientMounts {
+		if mount.live() {
+			add(path)
+		}
+	}
+	s.mu.Unlock()
+	slices.Sort(paths[firstMount:])
+	return paths, granted
 }
 
 func (s *Server) projectWorkspace(path string) (string, error) {

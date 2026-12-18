@@ -287,6 +287,11 @@ func TestRelayEndsWithItsStdin(t *testing.T) {
 	default:
 		t.Fatal("the listener stayed open")
 	}
+	_ = gateway.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := gateway.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("authenticated connection outlived stdin: %v", err)
+	}
+	gateway.Close()
 	if strings.Contains(stderr.String(), hex.EncodeToString(config.Secret)) {
 		t.Fatal("the secret reached stderr")
 	}
@@ -298,5 +303,40 @@ func TestRelayRefusesABadConfiguration(t *testing.T) {
 	code := run(strings.NewReader("CAGE-VSOCK-RELAY 1 70000 45001 short\n"), &stderr, func(uint32) (Listener, error) { listened = true; return nil, errors.New("unused") }, nil)
 	if code == 0 || listened {
 		t.Fatalf("exit %d, listened %v", code, listened)
+	}
+}
+
+func TestEmptySecretRefusedByBothPeers(t *testing.T) {
+	gateway, guest := net.Pipe()
+	defer gateway.Close()
+	defer guest.Close()
+	if err := Authenticate(gateway, nil); !errors.Is(err, ErrUnauthenticated) {
+		t.Fatal(err)
+	}
+	go new(Relay).ServeConn(guest, HostCID)
+	if _, err := gateway.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("relay greeted without a key: %v", err)
+	}
+}
+
+type failedWriteConn struct{ net.Conn }
+
+func (failedWriteConn) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+func (failedWriteConn) CloseWrite() error         { return nil }
+
+func TestSpliceStopsReverseReaderOnWriteError(t *testing.T) {
+	a, peerA := net.Pipe()
+	b, peerB := net.Pipe()
+	defer peerA.Close()
+	defer peerB.Close()
+	done := make(chan struct{})
+	go func() { splice(failedWriteConn{a}, b); close(done) }()
+	if _, err := peerB.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("reverse reader blocked")
 	}
 }

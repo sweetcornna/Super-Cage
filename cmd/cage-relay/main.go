@@ -14,10 +14,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime"
 	"syscall"
 	"time"
 
+	"github.com/sylvinus/agent-vm/internal/host"
 	"github.com/sylvinus/agent-vm/internal/relay"
 )
 
@@ -78,23 +78,11 @@ func readTokenFile(name string) (string, error) {
 	if name == "" {
 		return "", errors.New("--token-file is required")
 	}
-	file, err := os.Open(name)
+	file, err := host.OpenPrivateFile(name)
 	if err != nil {
 		return "", fmt.Errorf("open token file: %w", err)
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", fmt.Errorf("inspect token file: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", errors.New("token file must be a regular file")
-	}
-	// Windows permissions are ACL based and cannot be checked with Unix mode
-	// bits. Deployment instructions require an owner-restricted ACL there.
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-		return "", errors.New("token file must not grant permissions to group or other users; use mode 0600")
-	}
 	// One trailing LF or CRLF is accepted, as produced by command-line secret
 	// generators. Other whitespace is rejected instead of silently changing it.
 	raw, err := io.ReadAll(io.LimitReader(file, maxTokenBytes+3))

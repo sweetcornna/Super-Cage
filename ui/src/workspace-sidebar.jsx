@@ -1,5 +1,5 @@
 import { shortcut } from "./platform.mjs";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   CircleAlert,
   ExternalLink,
@@ -26,7 +26,7 @@ import { EnvironmentShield } from "./environment-shield";
 import { BrandMark } from "./brand";
 import { projectName } from "./workspace-state.mjs";
 import { WorkspaceTabs } from "./workspace-tabs";
-import { sessionKey } from "./session-order.mjs";
+import { projectRows, sessionKey } from "./session-order.mjs";
 import { mixedSessionRows } from "./session-provider.mjs";
 import { AccountMenu } from "./account";
 import { orphanLoginTerminals } from "./login-terminals.mjs";
@@ -129,6 +129,7 @@ export function WorkspaceSidebar({
     if (activeWorkspace)
       setCollapsed((previous) => ({ ...previous, [activeWorkspace]: false }));
   }, [active, activeWorkspace]);
+  const byProject = useMemo(() => projectRows(projectGroups, sessions, tabs), [projectGroups, sessions, tabs]);
   if (ssh?.expanded) return null;
   const healthy = ready && network.mode === "open";
   return (
@@ -424,11 +425,9 @@ export function WorkspaceSidebar({
           );
         })()}
         {projects.map((path) => {
-          const group = projectGroups.find(group => group.workspace === path);
-          const folders = group?.folders || [path];
-          const project = projectName(path, projectGroups);
-          const rows = mixedSessionRows(tabs.filter(tab => tab.kind === "terminal" && folders.includes(tab.workspace)),
-            sessions.filter(session => folders.includes(session.workspace)), saved, saved.sessionOrder?.[path], sessionBaseline.current);
+          const { project: group, folders, terminals, sessions: own } = byProject.get(path);
+          const project = projectName(path, [group]);
+          const rows = mixedSessionRows(terminals, own, saved, saved.sessionOrder?.[path], sessionBaseline.current);
           const expanded = !collapsed[path];
           const showAllSessions = Boolean(allSessionsShown[path]);
           const visibleRows = showAllSessions ? rows : rows.slice(0, SESSION_PREVIEW_LIMIT);

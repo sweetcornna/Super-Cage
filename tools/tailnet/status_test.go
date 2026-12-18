@@ -35,3 +35,15 @@ func TestStatusShowsAccountNetworkAndDevicesWithoutPublicKeys(t *testing.T) {
 		t.Fatal("network status must not require SSH setup")
 	}
 }
+
+func TestFindPeerNeverResolvesAnAddressAsAName(t *testing.T) {
+	ip := netip.MustParseAddr("100.88.2.4")
+	status := &ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+		key.NewNode().Public(): {HostName: "127.0.0.1", TailscaleIPs: []netip.Addr{ip}},
+		key.NewNode().Public(): {DNSName: "node.test.", TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.88.2.5")}},
+		key.NewNode().Public(): {DNSName: "node.work.", Online: true, TailscaleIPs: []netip.Addr{ip}},
+	}}
+	if findPeer(status, "127.0.0.1").IsValid() || findPeer(status, "NODE") != ip || findPeer(status, ip.String()) != ip {
+		t.Fatal("peer selection disagrees with membership")
+	}
+}

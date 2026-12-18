@@ -8,6 +8,8 @@ import (
 	"syscall"
 )
 
+const nonblock = syscall.O_NONBLOCK
+
 func removeCacheDirectory(root *os.Root, record cacheRecord) error {
 	if err := root.Remove(record.Marker); err != nil {
 		return err

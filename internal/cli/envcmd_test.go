@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/sylvinus/agent-vm/internal/bashref"
 	"github.com/sylvinus/agent-vm/internal/state"
@@ -151,5 +153,23 @@ func TestProjectEnvSymlink(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(secret); string(b) != "TOPSECRET=1\n" {
 		t.Error("the target changed")
+	}
+}
+
+func TestEnvSetPipeRead(t *testing.T) {
+	te := newTestEnv(t, nil)
+	te.state = state.Dir(t.TempDir())
+	set := func(r io.Reader) int {
+		te.io.Stdin = r
+		return te.sharedEnvCmd([]string{"set", "TOKEN"})
+	}
+	if set(strings.NewReader("complete\r\n")) != 0 {
+		t.Fatal(te.stderr.String())
+	}
+	if set(io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))) == 0 {
+		t.Fatal("accepted incomplete pipe input")
+	}
+	if b, err := os.ReadFile(te.state.Path("env")); err != nil || string(b) != "TOKEN='complete'\n" {
+		t.Fatalf("stored %q, %v", b, err)
 	}
 }

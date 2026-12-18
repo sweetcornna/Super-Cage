@@ -332,3 +332,15 @@ func TestConfigurationMismatchDoesNotScheduleRecovery(t *testing.T) {
 		t.Fatal("configuration change got transient recovery")
 	}
 }
+
+func TestNetworkRecoverySupersededDoesNotClearNewRequest(t *testing.T) {
+	s, gate := interfaceMonitorServer(t)
+	state := gate.Status()
+	expected := networkRecovery{RunID: state.RunID, Configuration: state.Configuration, Epoch: state.Epoch}
+	next := expected
+	next.Epoch++
+	s.recovery = next
+	if err := s.runNetworkRecovery(expected, func() error { t.Fatal("obsolete recovery ran"); return nil }); !errors.Is(err, context.Canceled) || s.recovery != next {
+		t.Fatal(err, s.recovery)
+	}
+}

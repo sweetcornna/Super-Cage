@@ -23,13 +23,12 @@ final class CageAccountDevice: NSObject, URLSessionTaskDelegate, @unchecked Send
     private let connection: String
 
     init(entry: URL, connection: String = "local") throws {
-        guard entry.scheme == "http", entry.host == "localhost", let ticket = entry.fragment, !ticket.isEmpty else { throw CageAccountError("本地账户连接无效") }
+        guard entry.scheme == "http", entry.host == "localhost", entry.user == nil, entry.password == nil, let ticket = entry.fragment, !ticket.isEmpty else { throw CageAccountError("本地账户连接无效") }
         var parts = URLComponents(url: entry, resolvingAgainstBaseURL: false)!
         parts.fragment = nil; parts.path = ""; parts.query = nil
         base = parts.url!; self.ticket = ticket; self.connection = connection
         super.init()
     }
-    deinit { session.invalidateAndCancel() }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     private func call(_ path: String, _ body: [String: Any]? = nil) async throws -> [String: Any] {
         var request = URLRequest(url: base.appendingPathComponent("api/account" + path))

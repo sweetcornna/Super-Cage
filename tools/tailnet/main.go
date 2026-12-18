@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/user"
@@ -104,13 +105,17 @@ func newNode(dir string) (*node, error) {
 	}
 	return n, nil
 }
-func (n *node) save() error {
-	b, _ := json.Marshal(n.config)
+func (n *node) save(next settings) error {
+	b, _ := json.Marshal(next)
 	p := filepath.Join(n.dir, "settings.json.tmp")
 	if err := os.WriteFile(p, b, 0600); err != nil {
 		return err
 	}
-	return os.Rename(p, filepath.Join(n.dir, "settings.json"))
+	if err := os.Rename(p, filepath.Join(n.dir, "settings.json")); err != nil {
+		return err
+	}
+	n.config = next
+	return nil
 }
 func (n *node) start() error {
 	if n.server != nil {
@@ -175,7 +180,7 @@ func (n *node) stop() {
 }
 func (n *node) snapshot(ctx context.Context) (state, error) {
 	username := currentUser()
-	out := state{Installed: true, Version: version, Enabled: n.config.Enabled, Backend: "Stopped", IPs: []string{}, Peers: []peer{}, Keys: n.config.Keys, User: username, SSHPort: 22}
+	out := state{Installed: true, Version: version, Enabled: n.config.Enabled, Backend: "Stopped", IPs: []string{}, Peers: []peer{}, Keys: slices.Clone(n.config.Keys), User: username, SSHPort: 22}
 	if out.Keys == nil {
 		out.Keys = []string{}
 	}
@@ -200,6 +205,19 @@ func (n *node) snapshot(ctx context.Context) (state, error) {
 	return out, nil
 }
 
+func peerEndpoint(p *ipnstate.PeerStatus) (string, netip.Addr) {
+	for _, ip := range p.TailscaleIPs {
+		if ip.Is4() {
+			name := strings.TrimSuffix(p.DNSName, ".")
+			if name == "" {
+				name = p.HostName
+			}
+			return name, ip
+		}
+	}
+	return "", netip.Addr{}
+}
+
 func applyStatus(out *state, status *ipnstate.Status) {
 	out.Backend, out.URL, out.Health = status.BackendState, status.AuthURL, append([]string(nil), status.Health...)
 	if status.CurrentTailnet != nil {
@@ -216,21 +234,16 @@ func applyStatus(out *state, status *ipnstate.Status) {
 		}
 	}
 	for _, p := range status.Peer {
-		for _, ip := range p.TailscaleIPs {
-			if ip.Is4() {
-				name := strings.TrimSuffix(p.DNSName, ".")
-				if name == "" {
-					name = p.HostName
-				}
-				entry := peer{ID: string(p.ID), Name: name, Hostname: p.HostName, OS: p.OS, IP: ip.String(), Online: p.Online}
-				if !p.LastSeen.IsZero() {
-					seen := p.LastSeen
-					entry.LastSeen = &seen
-				}
-				out.Peers = append(out.Peers, entry)
-				break
-			}
+		name, ip := peerEndpoint(p)
+		if !ip.IsValid() {
+			continue
 		}
+		entry := peer{ID: string(p.ID), Name: name, Hostname: p.HostName, OS: p.OS, IP: ip.String(), Online: p.Online}
+		if !p.LastSeen.IsZero() {
+			seen := p.LastSeen
+			entry.LastSeen = &seen
+		}
+		out.Peers = append(out.Peers, entry)
 	}
 	slices.SortFunc(out.Peers, func(a, b peer) int {
 		if a.Online != b.Online {
@@ -252,6 +265,7 @@ func currentUser() string {
 func (n *node) run(ctx context.Context, r request) (state, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	next := n.config
 	switch r.Action {
 	case "status":
 	case "open-service":
@@ -262,8 +276,8 @@ func (n *node) run(ctx context.Context, r request) (state, error) {
 		if err := n.start(); err != nil {
 			return state{}, err
 		}
-		n.config.Enabled = true
-		if err := n.save(); err != nil {
+		next.Enabled = true
+		if err := n.save(next); err != nil {
 			n.stop()
 			return state{}, err
 		}
@@ -275,8 +289,8 @@ func (n *node) run(ctx context.Context, r request) (state, error) {
 			return n.interactiveLogin(ctx)
 		}
 	case "disconnect":
-		n.config.Enabled = false
-		if err := n.save(); err != nil {
+		next.Enabled = false
+		if err := n.save(next); err != nil {
 			return state{}, err
 		}
 		n.stop()
@@ -292,15 +306,16 @@ func (n *node) run(ctx context.Context, r request) (state, error) {
 				return state{}, err
 			}
 		}
-		n.config.Enabled = false
-		if err := n.save(); err != nil {
+		next.Enabled = false
+		if err := n.save(next); err != nil {
 			return state{}, err
 		}
 		n.stop()
 		_ = n.writeSSHConfig(nil)
 	case "add-key":
-		key, comment, options, rest, err := gossh.ParseAuthorizedKey([]byte(strings.TrimSpace(r.Key)))
-		if err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
+		line := strings.TrimSpace(r.Key)
+		key, comment, options, rest, err := gossh.ParseAuthorizedKey([]byte(line))
+		if strings.ContainsAny(line, "\r\n") || err != nil || len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
 			return state{}, errors.New("请粘贴一条有效的 SSH 公钥，不支持私钥或 authorized_keys 限制选项")
 		}
 		canonical := strings.TrimSpace(string(gossh.MarshalAuthorizedKey(key)))
@@ -316,13 +331,13 @@ func (n *node) run(ctx context.Context, r request) (state, error) {
 				return n.snapshot(ctx)
 			}
 		}
-		n.config.Keys = append(n.config.Keys, canonical)
-		if err := n.save(); err != nil {
+		next.Keys = append(slices.Clip(next.Keys), canonical)
+		if err := n.save(next); err != nil {
 			return state{}, err
 		}
 	case "remove-key":
-		n.config.Keys = slices.DeleteFunc(n.config.Keys, func(k string) bool { return k == r.Key })
-		if err := n.save(); err != nil {
+		next.Keys = slices.DeleteFunc(slices.Clone(next.Keys), func(k string) bool { return k == r.Key })
+		if err := n.save(next); err != nil {
 			return state{}, err
 		}
 	default:

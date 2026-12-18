@@ -11,35 +11,37 @@ export function usePasswordVault(ready, tab, browserVisible = true) {
   const windowVisible = useWindowVisibility();
   const active = vaultPollActive({ ready, tab, browserVisible, windowVisible });
   const [state, setState] = useState(emptyBrowser);
-  const refresh = useRef(null), mutation = useRef(0);
+  const refresh = useRef(null);
   useEffect(() => {
     setState(emptyBrowser);
   }, [ready, tab]);
   useEffect(() => {
     if (!active) return;
-    let cancelled = false, timer, running = false;
+    let timer, controller, last;
     const poll = async () => {
-      if (running || cancelled || !active) return;
-      running = true;
-      const revision = mutation.current;
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
       clearTimeout(timer);
       try {
-        const value = await api("/vault/browser", { action: "status", tab });
-        if (!cancelled && revision === mutation.current) setState({ ...emptyBrowser, ...value, tab });
+        const value = await api("/vault/browser", { action: "status", tab }, undefined, {}, { signal });
+        if (signal.aborted) return;
+        const snapshot = JSON.stringify(value);
+        if (snapshot !== last) setState({ ...emptyBrowser, ...value, tab });
+        last = snapshot;
       } catch (error) {
-        if (!cancelled) setState({ ...emptyBrowser, message: error.message });
-      } finally {
-        running = false;
-        if (!cancelled && active) timer = setTimeout(poll, 2000);
+        if (signal.aborted) return;
+        last = undefined;
+        setState(previous => previous.message === error.message ? previous : { ...emptyBrowser, message: error.message });
       }
+      timer = setTimeout(poll, 2000);
     };
-    refresh.current = poll;
+    refresh.current = () => { last = undefined; return poll(); };
     void poll();
-    return () => { cancelled = true; clearTimeout(timer); refresh.current = null; };
+    return () => { controller.abort(); clearTimeout(timer); refresh.current = null; };
   }, [ready, tab, active]);
   const act = async input => {
     await api("/vault/browser", input);
-    mutation.current++;
     if (input.candidate) setState(previous => ({ ...previous, candidates: previous.candidates.filter(value => value.id !== input.candidate) }));
     await refresh.current?.();
   };
@@ -98,6 +100,7 @@ export function PasswordVaultSettings({ onConfirm, onDirty }) {
   const [verify, setVerify] = useState(null), [accountPassword, setAccountPassword] = useState("");
   const [revealed, setRevealed] = useState(null), [error, setError] = useState(""), [message, setMessage] = useState("");
   const alive = useRef(true);
+  const reveal = useRef(null);
   const refresh = async () => {
     const data = await api("/vault");
     if (alive.current) setStore(data);
@@ -105,10 +108,10 @@ export function PasswordVaultSettings({ onConfirm, onDirty }) {
   useEffect(() => {
     alive.current = true;
     refresh().catch(error => { if (alive.current) setError(error.message); }).finally(() => { if (alive.current) setLoading(false); });
-    const clear = () => { setRevealed(null); setAccountPassword(""); };
+    const clear = () => { reveal.current?.abort(); setRevealed(null); setAccountPassword(""); };
     window.addEventListener("blur", clear);
     document.addEventListener("visibilitychange", clear);
-    return () => { alive.current = false; window.removeEventListener("blur", clear); document.removeEventListener("visibilitychange", clear); };
+    return () => { alive.current = false; reveal.current?.abort(); window.removeEventListener("blur", clear); document.removeEventListener("visibilitychange", clear); };
   }, []);
   useEffect(() => { onDirty(Boolean(draft)); return () => onDirty(false); }, [draft, onDirty]);
   useEffect(() => {
@@ -119,15 +122,16 @@ export function PasswordVaultSettings({ onConfirm, onDirty }) {
   const run = async (input, success) => {
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await api("/vault", input);
+      if (input.action === "reveal") reveal.current = new AbortController();
+      const result = await api("/vault", input, undefined, {}, { signal: reveal.current?.signal });
       if (!alive.current) return;
       if (input.action === "reveal") {
         if (verify.mode === "copy") { await writeClipboard(result.password); setMessage("密码已复制到本机剪贴板"); }
         else setRevealed({ id: input.id, password: result.password });
         setVerify(null);
       } else { setDraft(null); setRevealed(null); await refresh(); setMessage(success); }
-    } catch (error) { if (alive.current) setError(error.message); }
-    finally { if (alive.current) { setBusy(false); setAccountPassword(""); } }
+    } catch (error) { if (alive.current && !reveal.current?.signal.aborted) setError(error.message); }
+    finally { reveal.current = null; if (alive.current) { setBusy(false); setAccountPassword(""); } }
   };
   const askReveal = (entry, mode) => { setRevealed(null); setAccountPassword(""); setVerify({ entry, mode }); setError(""); };
   const entries = store.entries.filter(entry => `${entry.origin} ${entry.username}`.toLowerCase().includes(search.toLowerCase()));

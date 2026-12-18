@@ -42,10 +42,12 @@ var errSharedDirectoryChanged = errors.New("下载目录与运行中的文件共
 
 func (r *Runtime) networkState(ctx context.Context, containerID string) (networkRecord, error) {
 	path := filepath.Join(r.InstanceDir(), "network.json")
-	if err := host.CheckPrivateFile(path); err != nil {
+	file, err := host.OpenPrivateFile(path)
+	if err != nil {
 		return networkRecord{}, err
 	}
-	data, err := os.ReadFile(path)
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 8193))
 	if err != nil || len(data) > 8192 {
 		return networkRecord{}, errors.New("容器连接记录不可用")
 	}
@@ -368,7 +370,7 @@ func (r *Runtime) connectGuestSSH(ctx context.Context, network *Network, user st
 }
 
 func (r *Runtime) guestSSHConfiguration(user string) (*ssh.ClientConfig, error) {
-	private, err := os.ReadFile(filepath.Join(r.InstanceDir(), "id_ed25519"))
+	private, err := host.ReadPrivateFile(filepath.Join(r.InstanceDir(), "id_ed25519"))
 	if err != nil {
 		return nil, err
 	}

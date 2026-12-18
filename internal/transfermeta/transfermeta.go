@@ -82,7 +82,7 @@ func Prepare(name string, src io.Reader, hint int64, options ...Options) (*Prepa
 	if src == nil {
 		return nil, errors.New("文件内容为空")
 	}
-	reader := bufio.NewReaderSize(src, 64<<10)
+	reader := bufio.NewReaderSize(src, 1024)
 	head, err := reader.Peek(1024)
 	if err != nil && err != io.EOF && err != bufio.ErrBufferFull {
 		return nil, err

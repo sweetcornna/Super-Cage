@@ -297,3 +297,30 @@ func TestProxyHostnameCannotUseHostResolver(t *testing.T) {
 		t.Fatal("proxy hostname must not trigger bootstrap DNS")
 	}
 }
+
+func TestDNSBindsResponseToQuestionAndWireSize(t *testing.T) {
+	q := new(dns.Msg).SetQuestion("example.org.", dns.TypeA)
+	for _, variant := range []string{"name", "type", "oversize"} {
+		reply := new(dns.Msg).SetReply(q)
+		switch variant {
+		case "name":
+			reply.Question[0].Name = "other.example."
+		case "type":
+			reply.Question[0].Qtype = dns.TypeAAAA
+		}
+		body, err := reply.Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if variant == "oversize" {
+			body = append(body, make([]byte, dns.MaxMsgSize+1-len(body))...)
+		}
+		doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
+		e := &Egress{client: doh.Client(), dnsURL: doh.URL}
+		_, retry, err := e.exchangeDNSOnce(t.Context(), q, nil)
+		doh.Close()
+		if err == nil || retry {
+			t.Errorf("%s accepted or retried", variant)
+		}
+	}
+}

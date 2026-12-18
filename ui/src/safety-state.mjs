@@ -1,3 +1,9 @@
+// A stopped core may have an applied selection. Its next start verifies
+// live membership before guest traffic is allowed.
+export function needsProxySetup(_settings, _status, proxy) {
+  return !(proxy?.active && (proxy.mode === "auto" || proxy.selected));
+}
+
 // Errors that only an environment restart clears; progress text ("正在重启环境…")
 // and confirmation titles do not match.
 export function needsEnvironmentRestart(message) {

@@ -220,6 +220,7 @@ func startLinuxCore(ctx context.Context, profile string, s Store) error {
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		_ = log.Close()
 		return err
 	}
 	exited := make(chan struct{})

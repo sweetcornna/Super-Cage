@@ -171,3 +171,20 @@ func TestEntryTooBig(t *testing.T) {
 		t.Errorf("a folder holding .envrc: %q", a.asked)
 	}
 }
+
+func TestGuardAsksWhenWalkCannotReadFolder(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "d"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	a := &asker{answers: []bool{false}}
+	g := a.guard(t, "")
+	// An OS path with a trailing slash names the directory, but the FS
+	// walk rejects such a path before it can enumerate its contents.
+	if g.Allow(root, "d/", true) || len(a.asked) != 1 || !strings.Contains(a.asked[0], "could not be checked") {
+		t.Fatalf("unchecked move: %q", a.asked)
+	}
+	if !g.Allow(root, "new", true) {
+		t.Fatal("ordinary creation refused")
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/lima-vm/lima/v2/pkg/plist"
+	"github.com/sylvinus/agent-vm/internal/host"
 	"golang.org/x/mod/semver"
 )
 
@@ -146,7 +147,7 @@ func verifyIntelPackage(ctx context.Context, path string, plan Plan, transport h
 		}
 		data, err = os.ReadFile(cache)
 	} else if errors.Is(err, os.ErrNotExist) {
-		client := &http.Client{Transport: transport}
+		client := &http.Client{Transport: transport, CheckRedirect: catalogRedirect}
 		data, err = appleMetadata(ctx, client, plan.IntegrityURL, 8<<20)
 	} else {
 		return err
@@ -155,7 +156,7 @@ func verifyIntelPackage(ctx context.Context, path string, plan Plan, transport h
 		return err
 	}
 	hash := sha256.Sum256(data)
-	if hex.EncodeToString(hash[:]) != plan.IntegritySHA256 {
+	if !strings.EqualFold(hex.EncodeToString(hash[:]), plan.IntegritySHA256) {
 		return errors.New("Apple 安装完整性清单已变化")
 	}
 	if err := verifyIntelChunks(ctx, path, data); err != nil {
@@ -164,10 +165,7 @@ func verifyIntelPackage(ctx context.Context, path string, plan Plan, transport h
 	if err := verifyApplePackageSignature(ctx, path); err != nil {
 		return err
 	}
-	if file, err := os.OpenFile(cache, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600); err == nil {
-		_, writeErr := file.Write(data)
-		return errors.Join(writeErr, file.Close())
-	} else if !errors.Is(err, os.ErrExist) {
+	if err := host.WriteNewPrivateFile(cache, data); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	return nil
@@ -196,6 +194,9 @@ func verifyIntelChunks(ctx context.Context, path string, data []byte) error {
 		return err
 	}
 	defer file.Close()
+	hash := sha256.New()
+	buf := make([]byte, 32<<10)
+	var sum [sha256.Size]byte
 	for index := uint64(0); index < count; index++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -205,11 +206,15 @@ func verifyIntelChunks(ctx context.Context, path string, data []byte) error {
 		if size == 0 || size > 64<<20 {
 			return errors.New("invalid Apple package chunk size")
 		}
-		hash := sha256.New()
-		if _, err := io.CopyN(hash, file, int64(size)); err != nil {
+		hash.Reset()
+		n, err := io.CopyBuffer(hash, io.LimitReader(file, int64(size)), buf)
+		if err != nil {
 			return err
 		}
-		if !bytes.Equal(hash.Sum(nil), entry[4:]) {
+		if n != int64(size) {
+			return io.ErrUnexpectedEOF
+		}
+		if !bytes.Equal(hash.Sum(sum[:0]), entry[4:]) {
 			return errors.New("Apple 安装包分块校验失败")
 		}
 	}

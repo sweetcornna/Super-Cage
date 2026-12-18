@@ -82,7 +82,8 @@ func Lookup(content, key string) (string, int) {
 
 // parseValue reads the value s starts, taking from more the lines a
 // single-quoted part goes on to; used is how many.
-func parseValue(s string, more []string) (v string, st, used int) {
+func parseValue(s string, more []string) (value string, st, used int) {
+	var v strings.Builder
 	for s != "" {
 		switch c := s[0]; {
 		case c == '\'':
@@ -90,14 +91,15 @@ func parseValue(s string, more []string) (v string, st, used int) {
 			for {
 				e := strings.IndexByte(s, '\'')
 				if e >= 0 {
-					v += s[:e]
+					v.WriteString(s[:e])
 					s = s[e+1:]
 					break
 				}
 				if used == len(more) {
-					return v, Refused, used
+					return v.String(), Refused, used
 				}
-				v += s + "\n"
+				v.WriteString(s)
+				v.WriteByte('\n')
 				s = more[used]
 				used++
 			}
@@ -105,26 +107,24 @@ func parseValue(s string, more []string) (v string, st, used int) {
 			s = s[1:]
 			e := strings.IndexByte(s, '"')
 			if e < 0 || strings.ContainsAny(s[:e], "$`\\") {
-				return v, Refused, used
+				return v.String(), Refused, used
 			}
-			v += s[:e]
+			v.WriteString(s[:e])
 			s = s[e+1:]
 		case c == ' ' || c == '\t':
 			if restOK.MatchString(s) {
-				return v, Found, used
+				return v.String(), Found, used
 			}
-			return v, Refused, used
+			return v.String(), Refused, used
 		case strings.IndexByte("$`\\;&|<>()~\r", c) >= 0:
-			return v, Refused, used
+			return v.String(), Refused, used
 		default:
-			v += s[:1] // the byte, not string(c), which would encode it as a rune
+			v.WriteByte(c)
 			s = s[1:]
 		}
 	}
-	return v, Found, used
+	return v.String(), Found, used
 }
-
-var nameAssign = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
 // Names is every name content assigns, once per assignment, in order.
 func Names(content string) []string {
@@ -198,7 +198,7 @@ func walk(content string, name func(line, name string), line func(line, name str
 		}
 		cur = ""
 		t := exportPrefix.ReplaceAllString(leadingBlank.ReplaceAllString(l, ""), "")
-		if m := nameAssign.FindString(t); m != "" {
+		if m := assignment.FindString(t); m != "" {
 			cur = m[:len(m)-1]
 			if name != nil {
 				name(l, cur)

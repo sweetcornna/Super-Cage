@@ -18,29 +18,14 @@ func writeNewPrivate(path string, data []byte) error {
 	if path == "" {
 		return errors.New("a private output file is required")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
+	if err := host.WriteNewPrivateFile(path, data); err != nil {
 		return errors.New("cannot create private output; choose a new file")
-	}
-	if err = host.ProtectFile(path); err == nil {
-		_, err = f.Write(data)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil || closeErr != nil {
-		_ = os.Remove(path)
-		return errors.New("could not save private output")
 	}
 	return nil
 }
 
 func readPrivate(path string, limit int64) ([]byte, error) {
-	if err := host.CheckPrivateFile(path); err != nil {
-		return nil, errors.New("missing or insecure private file")
-	}
-	f, err := os.Open(path)
+	f, err := host.OpenPrivateFile(path)
 	if err != nil {
 		return nil, errors.New("cannot open private file")
 	}

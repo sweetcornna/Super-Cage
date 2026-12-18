@@ -1,12 +1,12 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 )
@@ -56,7 +56,7 @@ type terminalSession struct {
 	trimmed               terminalModes // the modes and parser state of the output before history[0]
 	shown                 uint64        // output up to this offset has reached a viewer, whose terminal answered its queries
 	repaintAt             time.Time     // when repaint last ran; guarded by mu
-	changed               chan struct{} // closed and replaced on output and exit
+	changed               chan struct{} // allocated by a waiting reader, closed on output and exit
 	ended                 bool          // exitCode is final
 	sequence              int
 	closed                bool
@@ -109,7 +109,7 @@ func (t *terminalSession) finished() bool {
 }
 
 func newTerminalSession(file terminalPTY) *terminalSession {
-	t := &terminalSession{file: file, exitCode: -1, clients: map[*terminalViewer]bool{}, done: make(chan struct{}), inputReady: make(chan struct{}, 1), stopping: make(chan struct{}), changed: make(chan struct{})}
+	t := &terminalSession{file: file, exitCode: -1, clients: map[*terminalViewer]bool{}, done: make(chan struct{}), inputReady: make(chan struct{}, 1), stopping: make(chan struct{})}
 	t.sizing.init(0, 0)
 	return t
 }
@@ -544,7 +544,7 @@ func (t *terminalSession) read() {
 	for {
 		n, err := t.file.Read(buffer)
 		if n > 0 {
-			chunk := append([]byte(nil), buffer[:n]...)
+			chunk := buffer[:n] // history and viewers copy the bytes they retain
 			var rateLimitKind string
 			var rateLimitCb func(string)
 			t.mu.Lock()
@@ -630,8 +630,10 @@ func appendNormalizedRateBytes(buf []byte, esc uint8, chunk []byte) ([]byte, uin
 			}
 			continue
 		case escOSC:
-			if b == 0x07 || b == '\\' {
+			if b == 0x07 {
 				esc = escNone
+			} else if b == 0x1b {
+				esc = escSeen // ST is ESC followed by a backslash, even across reads.
 			}
 			continue
 		}
@@ -669,27 +671,27 @@ func detectAgentRateLimitNormalized(buf []byte) (string, string) {
 	if len(buf) < 8 {
 		return "", ""
 	}
-	s := string(buf)
+	contains := func(marker string) bool { return bytes.Contains(buf, []byte(marker)) }
 	switch {
-	case strings.Contains(s, "rate_limit_exceeded"),
-		strings.Contains(s, "rate limit exceeded"),
-		strings.Contains(s, "ratelimiterror"),
-		strings.Contains(s, "429 too many requests"),
-		strings.Contains(s, "too many requests"),
-		strings.Contains(s, "http 429"),
-		strings.Contains(s, "status 429"),
-		strings.Contains(s, "status code 429"),
-		strings.Contains(s, "error 429"),
-		strings.Contains(s, "error: 429"),
-		strings.Contains(s, "apierror: 429"),
-		strings.Contains(s, "usage limit reached"),
-		strings.Contains(s, "hit your usage limit"):
+	case contains("rate_limit_exceeded"),
+		contains("rate limit exceeded"),
+		contains("ratelimiterror"),
+		contains("429 too many requests"),
+		contains("too many requests"),
+		contains("http 429"),
+		contains("status 429"),
+		contains("status code 429"),
+		contains("error 429"),
+		contains("error: 429"),
+		contains("apierror: 429"),
+		contains("usage limit reached"),
+		contains("hit your usage limit"):
 		return "rate_limit", "检测到模型接口限流 (429)"
-	case strings.Contains(s, "insufficient_quota"),
-		strings.Contains(s, "resource_exhausted"),
-		strings.Contains(s, "quota exceeded"),
-		strings.Contains(s, "exceeded your current quota"),
-		strings.Contains(s, "billing hard limit"):
+	case contains("insufficient_quota"),
+		contains("resource_exhausted"),
+		contains("quota exceeded"),
+		contains("exceeded your current quota"),
+		contains("billing hard limit"):
 		return "quota_exhausted", "检测到当前账号配额耗尽"
 	}
 	return "", ""
@@ -699,8 +701,8 @@ func detectAgentRateLimitNormalized(buf []byte) (string, string) {
 func (t *terminalSession) notifyLocked() {
 	if t.changed != nil {
 		close(t.changed)
+		t.changed = nil
 	}
-	t.changed = make(chan struct{})
 }
 
 // terminalOutput is the scrollback after a byte offset of the whole output.
@@ -724,10 +726,14 @@ type terminalOutput struct {
 func (t *terminalSession) outputAfter(after uint64, limit int) terminalOutput {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.changed == nil {
-		t.changed = make(chan struct{})
+	out := t.outputAfterLocked(after, limit)
+	if len(out.Data) == 0 && !out.Reset && !out.Closed {
+		if t.changed == nil {
+			t.changed = make(chan struct{})
+		}
+		out.changed = t.changed
 	}
-	return t.outputAfterLocked(after, limit)
+	return out
 }
 
 // oldestLocked is the absolute offset of the first kept byte.
@@ -741,7 +747,7 @@ func (t *terminalSession) oldestLocked() uint64 {
 // Caller holds t.mu.
 func (t *terminalSession) outputAfterLocked(after uint64, limit int) terminalOutput {
 	oldest := t.oldestLocked()
-	out := terminalOutput{changed: t.changed, Answered: t.shown}
+	out := terminalOutput{Answered: t.shown}
 	if after < oldest || after > t.written {
 		replay := t.replayFromOldestLocked(limit)
 		out.Data, out.Next, out.Reset = replay.data, replay.offset+uint64(len(replay.data)), true

@@ -19,3 +19,9 @@ export function environmentSummary(env) {
 export function jobFailed(env, jobID) {
   return env?.job && env.job.id === jobID && !env.job.running && !!env.job.error;
 }
+
+export function proxyLabel(proxy) {
+  if (proxy?.mode !== "auto") return proxy?.selected_name || proxy?.state_label || "未设置";
+  const node = proxy.active_node_name ? "（" + proxy.active_node_name + "）" : "";
+  return "整份最低延迟 · " + proxy.auto_source_name + node;
+}

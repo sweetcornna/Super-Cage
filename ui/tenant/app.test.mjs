@@ -1121,6 +1121,65 @@ describe("会话绑定与跨标签同步", () => {
 });
 
 describe("竞态与恢复", () => {
+  test("已替换的刷新不能登出用户，旧列表不能复活被移除的虚拟机", async () => {
+    const ctx = setup({ ignoreAbort: true });
+    await signIn(ctx, { vms: [vm(ID_A), vm(ID_B)] });
+    const first = ctx.portal.refreshList();
+    const abandoned = ctx.f.calls.at(-1);
+    const latest = ctx.portal.refreshList();
+    const list = ctx.f.calls.at(-1);
+    abandoned.respond(401, {});
+    await first;
+    assert.equal(ctx.state.phase, "signed-in");
+    ctx.portal.select(ID_A);
+    ctx.f.next("POST", `/api/tenant/vms/${ID_A}/open`).respond(404, { error: { code: "vm_not_found" } });
+    await flush();
+    ctx.portal.select(ID_B);
+    ctx.f.next("POST", `/api/tenant/vms/${ID_B}/open`).respond(202, { vm: vm(ID_B, "starting") });
+    await flush();
+    list.respond(200, { vms: [vm(ID_A), vm(ID_B), vm(ID_C)] });
+    await latest;
+    assert.deepEqual(ctx.state.vms.map(item => [item.id, item.state]), [[ID_B, "starting"], [ID_C, "stopped"]]);
+  });
+
+  test("旧标签页检查不能打断主动登录", async () => {
+    const ctx = setup({ ignoreAbort: true });
+    const boot = ctx.portal.boot();
+    ctx.f.calls.at(-1).respond(401, {});
+    await boot;
+    const checking = ctx.portal.checkSession();
+    const old = ctx.f.calls.at(-1);
+    const loggingIn = ctx.portal.login({ username: "alice", password: "long enough pw" });
+    old.respond(200, { user: USER2 });
+    await checking;
+    assert.equal(ctx.state.auth.busy, true);
+    ctx.f.next("POST", "/api/tenant/login").respond(200, { user: USER });
+    await loggingIn;
+    assert.equal(ctx.state.user.id, USER.id);
+  });
+
+  test("过期状态不能覆盖更新进度，重连后报告失败时停止轮询", async () => {
+    const ctx = setup({ ignoreAbort: true });
+    const boot = ctx.portal.boot();
+    ctx.f.calls.at(-1).respond(200, { user: USER, self_update: true });
+    await boot;
+    ctx.f.next("GET", "/api/tenant/vms").respond(200, { vms: [] });
+    const old = ctx.f.next("GET", "/api/tenant/update");
+    ctx.portal.openUpdate();
+    ctx.f.calls.at(-1).respond(200, { current_version: "1", job: { running: true, phase: "restarting" } });
+    await flush();
+    old.respond(200, { current_version: "1", job: { phase: "idle" } });
+    await flush();
+    assert.equal(ctx.state.update.reconnecting, true);
+    assert.equal(ctx.state.update.reloading, false);
+    await ctx.clock.advance(5000);
+    ctx.f.next("GET", "/api/tenant/update").respond(200, { job: { phase: "error", error: "更新失败" } });
+    await flush();
+    assert.equal(ctx.state.update.reconnecting, false);
+    assert.equal(ctx.state.update.data.job.error, "更新失败");
+    assert.equal(ctx.clock.size(), 0);
+  });
+
   test("旧列表晚到不会覆盖刚新建的 VM", async () => {
     const ctx = setup();
     await signIn(ctx, { vms: [vm(ID_A)] });

@@ -210,6 +210,7 @@ func startWindowsCore(ctx context.Context, profile string, s Store) error {
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		_ = log.Close()
 		return err
 	}
 	image, created, err := identifyCore(handle)
@@ -217,12 +218,14 @@ func startWindowsCore(ctx context.Context, profile string, s Store) error {
 	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		_ = log.Close()
 		return err
 	}
 	record, _ := json.Marshal(windowsCoreRecord{PID: uint32(cmd.Process.Pid), Executable: image, Created: created})
 	if err := Write(windowsCoreRecordPath(profile), record); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		_ = log.Close()
 		return err
 	}
 	go func() {

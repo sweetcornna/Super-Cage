@@ -49,13 +49,14 @@ func Load(path string) (Config, error) {
 		return c, fmt.Errorf("cannot read cage configuration: %w", err)
 	}
 	defer f.Close()
-	d := json.NewDecoder(io.LimitReader(f, 64<<10))
+	input := &io.LimitedReader{R: f, N: (64 << 10) + 1}
+	d := json.NewDecoder(input)
 	d.DisallowUnknownFields()
 	if err = d.Decode(&c); err != nil {
 		return c, errors.New("invalid cage JSON configuration")
 	}
 	var extra any
-	if d.Decode(&extra) != io.EOF {
+	if d.Decode(&extra) != io.EOF || input.N == 0 {
 		return c, errors.New("cage configuration must contain one JSON object")
 	}
 	c.ExitPolicy = c.ExitPolicy.Normalized()
@@ -65,6 +66,9 @@ func Load(path string) (Config, error) {
 	c.GuestProfile, err = guestprofile.Load(filepath.Dir(path))
 	return c, err
 }
+
+var localePattern = regexp.MustCompile(`^[A-Za-z]{2,3}_[A-Za-z]{2,3}\.UTF-8$`)
+var languagePattern = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
 
 func (c Config) Validate() error {
 	u, err := url.Parse(c.ProxyURL)
@@ -95,10 +99,10 @@ func (c Config) Validate() error {
 	if _, err := time.LoadLocation(c.Timezone); err != nil {
 		return errors.New("unknown cage timezone")
 	}
-	if !regexp.MustCompile(`^[A-Za-z]{2,3}_[A-Za-z]{2,3}\.UTF-8$`).MatchString(c.Locale) {
+	if !localePattern.MatchString(c.Locale) {
 		return errors.New("locale must have the form en_US.UTF-8")
 	}
-	if !regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$`).MatchString(c.BrowserLanguage) {
+	if !languagePattern.MatchString(c.BrowserLanguage) {
 		return errors.New("invalid browser language tag")
 	}
 	return c.ExitPolicy.Validate()

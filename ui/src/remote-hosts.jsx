@@ -1,3 +1,4 @@
+import { keepSame } from "./poll-state.mjs";
 import React, {
   createContext,
   useCallback,
@@ -73,7 +74,7 @@ export function ClientRoot({ children }) {
     }
     currentIdentity.current = next;
     setClientContext(value);
-    setContext(value);
+    setContext(previous => keepSame(previous, value));
     setError("");
     return value;
   }, []);
@@ -196,8 +197,11 @@ function Environment({ context, refresh, children }) {
       ? "本机环境"
       : "选择工作环境";
   const route = () => ({ connection_id: context.connection_id || "" });
+  const hostsSerial = useRef(0);
   const load = useCallback(async () => {
+    const id = ++hostsSerial.current;
     const { hosts = [], warning = "" } = await api("/client/hosts");
+    if (!shellPresent.current || id !== hostsSerial.current) return;
     setHosts(hosts);
     setHostWarning(warning);
     setSelected((id) =>

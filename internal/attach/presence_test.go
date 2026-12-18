@@ -71,3 +71,13 @@ func TestHeldInputIsReleasedAsTyped(t *testing.T) {
 		t.Fatal("a key after it does not count")
 	}
 }
+
+func TestHeldEscapeAtInputEOF(t *testing.T) {
+	a := &attacher{filter: termfilter.New(termfilter.Options{})}
+	a.noteInput([]byte("\x1b"))
+	inputs := make(chan []byte)
+	close(inputs)
+	if got := a.afterHold(inputs); string(got) != "\x1b" {
+		t.Fatalf("lost Esc at EOF: %q", got)
+	}
+}

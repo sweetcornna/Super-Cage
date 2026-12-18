@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: 私下报告安全漏洞
+    url: https://github.com/sweetcornna/Super-Cage/blob/main/SECURITY.md
+    about: 发现隔离绕过、越权访问或凭据泄漏时，请按安全政策联系维护者，勿公开复现细节。

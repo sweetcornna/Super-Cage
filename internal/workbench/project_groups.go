@@ -38,19 +38,22 @@ func (s *Server) projectGroups() ([]projectGroup, error) {
 	if err != nil {
 		return nil, err
 	}
-	paths, err := s.projectPaths()
-	if err != nil {
-		return nil, err
-	}
-	groups := []projectGroup{}
-	covered := map[string]bool{}
+	_, groups := s.groupProjects(saved)
+	return groups, nil
+}
+
+// Use one snapshot of projects.json for both membership and display order.
+func (s *Server) groupProjects(saved sharedProjects) ([]string, []projectGroup) {
+	paths, granted := s.projectGrants(saved.Paths)
+	groups := make([]projectGroup, 0, len(paths))
+	covered := make(map[string]bool, len(paths))
 	for _, group := range saved.Groups {
-		if !slices.Contains(paths, group.Workspace) {
+		if !granted[group.Workspace] {
 			continue
 		}
 		folders := []string{group.Workspace}
 		for _, folder := range group.Folders {
-			if slices.Contains(paths, folder) && !slices.Contains(folders, folder) {
+			if granted[folder] && !slices.Contains(folders, folder) {
 				folders = append(folders, folder)
 			}
 		}
@@ -65,7 +68,7 @@ func (s *Server) projectGroups() ([]projectGroup, error) {
 			groups = append(groups, projectGroup{Workspace: path, Name: filepath.Base(path), Folders: []string{path}})
 		}
 	}
-	return groups, nil
+	return paths, groups
 }
 
 func (s *Server) projectFolders(workspace string) ([]string, error) {
@@ -173,11 +176,7 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	groups, err := s.projectGroups()
-	if err != nil {
-		requestError(w, err)
-		return
-	}
+	_, groups := s.groupProjects(saved)
 	// Validate every directory before opening any transport, including aliases.
 	folders := []string{}
 	for _, folder := range input.Folders {

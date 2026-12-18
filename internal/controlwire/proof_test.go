@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sylvinus/agent-vm/internal/controlclient"
+	"github.com/sylvinus/agent-vm/internal/host"
 )
 
 var (
@@ -339,5 +341,19 @@ func TestAnIPv6SquatterGetsNothing(t *testing.T) {
 	defer mu.Unlock()
 	if conns != 0 {
 		t.Fatalf("the squatter on [::1]:%d got %d connections", port, conns)
+	}
+}
+
+func TestOpenRefusesLegacyRecordWithoutProof(t *testing.T) {
+	dir := t.TempDir()
+	data, err := json.Marshal(controlclient.ControlFile{PID: 5, Port: 12345, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.WriteNewPrivateFile(filepath.Join(dir, "control.json"), data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); !errors.Is(err, controlclient.ErrControllerOutdated) {
+		t.Fatalf("opened legacy controller: %v", err)
 	}
 }

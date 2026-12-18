@@ -38,8 +38,9 @@ type Policy struct {
 	// DNS gave it for one of them.
 	Domains []string
 
-	mu       sync.Mutex
-	resolved map[netip.Addr]time.Time
+	mu         sync.Mutex
+	resolved   map[netip.Addr]time.Time
+	nextExpiry time.Time
 }
 
 // Rule is an allow line: a network, and a port or 0 for every one.
@@ -244,7 +245,7 @@ func (p *Policy) Name(name string) bool {
 // Answered records the addresses given for an allowed name: reachable for
 // resolvedFor.
 func (p *Policy) Answered(name string, ips []net.IP) {
-	if !p.Name(name) {
+	if p.Open || len(p.Domains) == 0 || !p.Name(name) {
 		return
 	}
 	p.mu.Lock()
@@ -253,12 +254,17 @@ func (p *Policy) Answered(name string, ips []net.IP) {
 		p.resolved = map[netip.Addr]time.Time{}
 	}
 	now := time.Now()
-	for a, until := range p.resolved {
-		if !now.Before(until) {
-			delete(p.resolved, a)
+	until := now.Add(resolvedFor)
+	if !now.Before(p.nextExpiry) {
+		p.nextExpiry = until
+		for a, expiry := range p.resolved {
+			if !now.Before(expiry) {
+				delete(p.resolved, a)
+			} else if expiry.Before(p.nextExpiry) {
+				p.nextExpiry = expiry
+			}
 		}
 	}
-	until := now.Add(resolvedFor)
 	for _, ip := range ips {
 		if a, ok := netip.AddrFromSlice(ip); ok {
 			p.resolved[a.Unmap()] = until

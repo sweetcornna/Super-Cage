@@ -17,8 +17,7 @@ import { MacOSLogin } from "./macos-login";
 import { Modal } from "./modal";
 import { SafetyMessage } from "./safety-message";
 import { bindDetectedMacOSExit } from "./safety";
-import { needsProxySetup } from "./onboarding-state.mjs";
-import { networkState } from "./safety-state.mjs";
+import { needsProxySetup, networkState } from "./safety-state.mjs";
 import { useSSHNavigation } from "./remote-hosts";
 import { BrandMark } from "./brand";
 import "./initialization.css";
@@ -93,28 +92,36 @@ function Initialization({ initial, onComplete }) {
 
   useEffect(() => {
     alive.current = true;
-    let timer, polling = false;
+    let timer, polling = false, cancelled = false;
     async function poll() {
-      if (polling || !alive.current) return;
+      if (polling || cancelled) return;
       clearTimeout(timer);
       polling = true;
       try {
         const next = await api("/status");
-        if (!alive.current) return;
+        if (cancelled) return;
         setStatus(next);
         setConnectionError("");
         const results = await Promise.allSettled([
           api("/proxy"),
           account?.guest_system ? Promise.resolve(null) : api("/environment/guest-systems"),
         ]);
-        if (!alive.current) return;
+        if (cancelled) return;
         if (results[0].status === "fulfilled") setProxy(results[0].value);
         else setConnectionError(results[0].reason.message);
         if (results[1].status === "fulfilled") {
           const install = results[1].value;
           if (install?.pending?.system === "macos" && !install?.activate) {
-            try { setMacRecovery(await api("/macos/install-recovery")); setRecoveryError(""); }
-            catch (error) { if (alive.current) { setMacRecovery(null); setRecoveryError(error.message); } }
+            try {
+              const recovery = await api("/macos/install-recovery");
+              if (cancelled) return;
+              setMacRecovery(recovery);
+              setRecoveryError("");
+            } catch (error) {
+              if (cancelled) return;
+              setMacRecovery(null);
+              setRecoveryError(error.message);
+            }
           } else { setMacRecovery(null); setRecoveryError(""); }
           setPending(install?.pending || null);
           if (!restored.current) {
@@ -129,22 +136,22 @@ function Initialization({ initial, onComplete }) {
               await native("reconnect");
             } catch (error) {
               activation.current = false;
-              if (alive.current) setError(error.message);
+              if (!cancelled) setError(error.message);
             }
           }
         } else setConnectionError(results[1].reason.message);
-        if (next.job?.running && ["start", "guest-install", "safety"].includes(next.job.kind)) setStep("install");
-      } catch (error) { if (alive.current) setConnectionError(error.message); }
+        if (!cancelled && next.job?.running && ["start", "guest-install", "safety"].includes(next.job.kind)) setStep("install");
+      } catch (error) { if (!cancelled) setConnectionError(error.message); }
       finally {
         polling = false;
-        if (alive.current) timer = setTimeout(poll, 1200);
+        if (!cancelled) timer = setTimeout(poll, 1200);
       }
     }
     pollNow.current = poll;
     poll();
     if (nativeAvailable()) native("workbenchReady").catch(() => {});
     window.cageWorkbenchAction = async action => { if (action === "quit") await native("quitNow"); };
-    return () => { alive.current = false; clearTimeout(timer); pollNow.current = null; delete window.cageWorkbenchAction; };
+    return () => { cancelled = true; alive.current = false; clearTimeout(timer); pollNow.current = null; delete window.cageWorkbenchAction; };
   }, [account?.guest_system]);
 
   async function run(operation) {
@@ -168,7 +175,7 @@ function Initialization({ initial, onComplete }) {
       setShowMacCredentials(true);
       return;
     }
-    if (needsProxySetup(null, status, proxy)) { setError("请先选择并应用代理节点。"); setStep("proxy"); return; }
+    if (needsProxySetup(null, status, proxy)) { setError("请先选择连接方式并应用代理。"); setStep("proxy"); return; }
     await run(async () => {
       await api("/environment/initialization", { action: "install" });
       const accepted = await api("/start", options);

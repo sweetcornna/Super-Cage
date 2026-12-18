@@ -49,12 +49,13 @@ func (n *node) serveDial(listener net.Listener) error {
 		return err
 	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096}
+	proxyAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("cage:"+record.Token))
+	controlAuth := "Bearer " + record.Token
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The existing SSH transport uses Bearer authentication. Standard proxy
 		// clients use Proxy-Authorization so credentials never reach the peer.
-		proxyAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("cage:"+record.Token))
-		standardProxy := subtle.ConstantTimeCompare([]byte(r.Header.Get("Proxy-Authorization")), []byte(proxyAuth)) == 1
-		controlClient := r.Method == "CONNECT" && r.Header.Get("Origin") == "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+record.Token)) == 1
+		standardProxy := len(r.Header.Values("Proxy-Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Proxy-Authorization")), []byte(proxyAuth)) == 1
+		controlClient := r.Method == "CONNECT" && len(r.Header.Values("Origin")) == 0 && len(r.Header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(controlAuth)) == 1
 		if !standardProxy && !controlClient {
 			w.Header().Set("Proxy-Authenticate", `Basic realm="Cage Tailscale"`)
 			http.Error(w, "Proxy authentication required", http.StatusProxyAuthRequired)
@@ -145,13 +146,11 @@ func dial(host, port string) error {
 		return errors.New("tailnet connection refused")
 	}
 	_ = c.SetDeadline(time.Time{})
-	done := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(c, os.Stdin)
 		if tcp, ok := c.(*net.TCPConn); ok {
 			_ = tcp.CloseWrite()
 		}
-		close(done)
 	}()
 	_, err = io.Copy(os.Stdout, reader)
 	return err

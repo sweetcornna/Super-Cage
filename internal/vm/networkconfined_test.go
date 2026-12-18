@@ -61,3 +61,14 @@ func TestLimaStartRefusesNetworks(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 }
+
+func TestConfinementOfRunningOrUnreadableInstance(t *testing.T) {
+	inst := &limatype.Instance{Status: limatype.StatusRunning}
+	if err := checkConfinement(inst); !errors.Is(err, ErrNetworkOpen) {
+		t.Fatal(err)
+	}
+	inst.Config = &limatype.LimaYAML{Networks: []limatype.Network{{Lima: "user-v2"}}}
+	if err := checkConfinement(inst); !errors.Is(err, ErrNetworkOpen) {
+		t.Fatal(err)
+	}
+}

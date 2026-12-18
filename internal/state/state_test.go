@@ -94,3 +94,25 @@ func TestRenameForget(t *testing.T) {
 		}
 	}
 }
+
+func TestStagingCleanupStaysInsideState(t *testing.T) {
+	d := Dir(t.TempDir())
+	for _, name := range []string{"", ".", "..", "../other", "a/b"} {
+		if d.Rename("vm", name) == nil || d.Rename(name, "vm") == nil || d.Forget(name, "base") == nil {
+			t.Fatalf("accepted %q", name)
+		}
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "vm"), []byte("safe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, d.Path("file-mounts")); err != nil {
+		t.Skip(err)
+	}
+	if d.Forget("vm", "base") == nil {
+		t.Fatal("followed staging symlink")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "vm")); err != nil {
+		t.Fatal(err)
+	}
+}

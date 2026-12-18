@@ -232,7 +232,7 @@ func incusReason(stderr string, err error) string {
 		return char
 	}, strings.TrimPrefix(line, "Error: "))
 	if len(line) > 200 {
-		line = line[:200]
+		line = strings.ToValidUTF8(line[:200], "")
 	}
 	var exit *exec.ExitError
 	switch {

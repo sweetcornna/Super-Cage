@@ -29,19 +29,19 @@ export function Modal({ title, children, onClose, wide = false, footer, anchor, 
     window.addEventListener("resize", position);
     document.addEventListener("scroll", position, true);
     return () => {
-      anchor.focus();
       anchor.removeAttribute("aria-expanded");
       observer.disconnect();
       window.removeEventListener("resize", position);
       document.removeEventListener("scroll", position, true);
     };
-  }, [anchor]);
+  }, [anchor, align]);
   useEffect(() => {
     const previous = anchor || document.activeElement;
-    const first = panel.current.querySelector(
-      "input:not([disabled]),button:not([disabled]),select:not([disabled])",
-    );
-    first?.focus();
+    const dialog = panel.current;
+    const controls = () => [...dialog.querySelectorAll("input,button,select,textarea,a[href],[tabindex],[contenteditable=true]")]
+      .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && !node.closest("[inert]") &&
+        node.getClientRects().length && getComputedStyle(node).visibility === "visible");
+    if (!dialog.contains(document.activeElement)) (controls()[0] || dialog).focus();
     const key = (e) => {
       if (
         [...document.querySelectorAll('[role="dialog"]')].at(-1) !==
@@ -49,18 +49,18 @@ export function Modal({ title, children, onClose, wide = false, footer, anchor, 
       )
         return;
       if (e.key === "Escape") {
-        if (e.target.closest('[role="combobox"][aria-expanded="true"]')) return;
+        if (e.isComposing || e.target.closest('[role="combobox"][aria-expanded="true"]')) return;
         e.preventDefault();
         e.stopPropagation();
         closeRef.current?.();
       }
       if (e.key === "Tab") {
-        const nodes = [
-          ...panel.current.querySelectorAll(
-            'input:not([disabled]),button:not([disabled]),select:not([disabled]),textarea:not([disabled]),a[href],[tabindex]:not([tabindex="-1"])',
-          ),
-        ].filter((n) => n.offsetParent !== null);
-        if (!nodes.length) return;
+        const nodes = controls();
+        if (!nodes.length) {
+          e.preventDefault();
+          dialog.focus();
+          return;
+        }
         const index = nodes.indexOf(document.activeElement);
         if (e.shiftKey && index <= 0) {
           e.preventDefault();
@@ -97,6 +97,7 @@ export function Modal({ title, children, onClose, wide = false, footer, anchor, 
         ref={panel}
         className={`modal ${wide ? "wide" : ""}`}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-label={title}
       >

@@ -3,7 +3,6 @@ package exitpolicy
 import (
 	"errors"
 	"net/netip"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -47,6 +46,10 @@ func (p Policy) Normalized() Policy {
 	return p
 }
 
+func validCountryCode(code string) bool {
+	return len(code) == 2 && code[0] >= 'A' && code[0] <= 'Z' && code[1] >= 'A' && code[1] <= 'Z'
+}
+
 func (p Policy) Validate() error {
 	p = p.Normalized()
 	if p.Mode != "static" && p.Mode != "dynamic" {
@@ -61,7 +64,7 @@ func (p Policy) Validate() error {
 			return errors.New("固定出口应填写公网 IPv4 地址")
 		}
 	}
-	if p.CountryCode != "" && !regexp.MustCompile(`^[A-Z]{2}$`).MatchString(p.CountryCode) {
+	if p.CountryCode != "" && !validCountryCode(p.CountryCode) {
 		return errors.New("国家或地区代码应为两个字母，例如 US")
 	}
 	if len(p.Region) > 120 || len(p.City) > 120 {
@@ -96,7 +99,7 @@ func (p Policy) BindMissing(location Location) Policy {
 			if p.Region == "" {
 				p.Region = location.Region
 			}
-			if p.Scope == "city" && p.City == "" {
+			if p.Scope == "city" && p.City == "" && strings.EqualFold(p.Region, strings.Join(strings.Fields(location.Region), " ")) && p.Region != "" {
 				p.City = location.City
 			}
 		}

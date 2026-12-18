@@ -11,6 +11,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"io"
+	"os"
 	"testing"
 )
 
@@ -270,5 +271,55 @@ func TestOrdinaryFilesPassThrough(t *testing.T) {
 			t.Errorf("%s: stream policy changed an ordinary file", tc.name)
 		}
 		_ = p.Close()
+	}
+}
+
+func TestFLACPictureRejectsNestedMedia(t *testing.T) {
+	inner := append([]byte("fLaC\x80\x00\x00\x22"), make([]byte, 34)...)
+	picture := append([]byte{0, 0, 0, 3, 0, 0, 0, 10}, "image/jpeg"...)
+	picture = append(picture, make([]byte, 20)...)
+	picture = binary.BigEndian.AppendUint32(picture, uint32(len(inner)))
+	if _, _, err := cleanFLACPicture(append(picture, inner...)); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("nested FLAC: %v", err)
+	}
+}
+
+func TestArchiveEntryNames(t *testing.T) {
+	for _, name := range []string{"../secret", "a/../b", `C:\secret`} {
+		var buf bytes.Buffer
+		w := tar.NewWriter(&buf)
+		if err := w.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := SanitizeArchive(io.Discard, &buf); err == nil {
+			t.Fatalf("accepted tar %q", name)
+		}
+		if _, err := SanitizeBytes("doc.docx", makeZip(t, map[string]string{name: "x"})); err == nil {
+			t.Fatalf("accepted zip %q", name)
+		}
+	}
+	var linked bytes.Buffer
+	archive := zip.NewWriter(&linked)
+	h := &zip.FileHeader{Name: "link"}
+	h.SetMode(os.ModeSymlink | 0777)
+	if _, err := archive.CreateHeader(h); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SanitizeBytes("doc.docx", linked.Bytes()); err == nil {
+		t.Fatal("symbolic link preserved")
+	}
+	const path = "DocProps/CORE.XML"
+	clean, err := SanitizeBytes("doc.docx", makeZip(t, map[string]string{path: "<coreProperties>secret</coreProperties>"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(readZipEntries(t, clean)[path], []byte("secret")) {
+		t.Fatal("metadata survived")
 	}
 }

@@ -228,7 +228,11 @@ func Select(releases []Release, current, goos, goarch string) (*Candidate, error
 		if c.Archive.URL != base+c.Archive.Name || (c.Checksums.URL != "" && c.Checksums.URL != base+"SHA256SUMS") {
 			continue
 		}
-		if c.Archive.Digest == "" && c.Checksums.URL == "" {
+		if c.Archive.Digest == "" {
+			if c.Checksums.URL == "" {
+				continue
+			}
+		} else if _, err := DigestValue(c.Archive.Digest); err != nil {
 			continue
 		}
 		best = &c

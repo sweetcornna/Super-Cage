@@ -312,8 +312,9 @@ print(apple, xattrs)' "$file" > "$scratch/macos-metadata"; then
     [[ $xattrs == 0 ]]
     result $? "$name.tar.gz: no extended-attribute headers ($xattrs)"
     tar -xzf "$file" -C "$scratch" "$name/cage-tenant" &&
-      go version -m "$scratch/$name/cage-tenant" | grep -qF "vcs.revision=$sha" &&
-      go version -m "$scratch/$name/cage-tenant" | grep -qF 'vcs.modified=false'
+      go version -m "$scratch/$name/cage-tenant" > "$scratch/build-info" &&
+      grep -qF "vcs.revision=$sha" "$scratch/build-info" &&
+      grep -qF 'vcs.modified=false' "$scratch/build-info"
     result $? "$name: cage-tenant built from $sha, unmodified"
   done
   rm -rf "$scratch"

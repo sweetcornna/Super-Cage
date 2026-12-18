@@ -52,9 +52,10 @@ while read -r base version; do
     for extension in zst xz gz; do
         name="$base-$version.src.tar.$extension"
         url="https://repo.msys2.org/mingw/sources/$name"
-        if curl --fail --location --retry 2 -o "$stage/source/packages/$name" "$url"; then
-            curl --fail --location --retry 3 -o "$stage/source/packages/$name.sig" "$url.sig"
-            pacman-key --gpgdir "$stage/keyring" --verify "$stage/source/packages/$name.sig" "$stage/source/packages/$name"
+        if curl --fail --location --retry 2 -o "$stage/$name" "$url"; then
+            curl --fail --location --retry 3 -o "$stage/$name.sig" "$url.sig"
+            pacman-key --gpgdir "$stage/keyring" --verify "$stage/$name.sig" "$stage/$name"
+            mv "$stage/$name" "$stage/$name.sig" "$stage/source/packages/"
             found=true
             break
         fi
@@ -65,8 +66,11 @@ done < "$runtime/build-source-packages.txt"
 # commands travel beside them. The manifest covers every distributed source.
 find "$stage/source" -name .git -type d -prune -exec rm -rf {} +
 find "$stage/source" -name .git -type f -delete
-(cd "$stage/source" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+(cd "$stage/source" && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$stage/SHA256SUMS"
+mv "$stage/SHA256SUMS" "$stage/source/"
 mkdir -p "$(dirname "$archive")"
-tar -czf "$archive.partial" -C "$stage" source
-mv "$archive.partial" "$archive"
+partial=$(mktemp "$archive.XXXXXXXX")
+trap 'rm -rf "$stage"; rm -f "$partial"' EXIT
+tar -czf "$partial" -C "$stage" source
+mv "$partial" "$archive"
 sha256sum "$archive"

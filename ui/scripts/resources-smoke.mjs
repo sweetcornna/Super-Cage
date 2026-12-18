@@ -36,6 +36,9 @@ try {
   await page.getByLabel("内存上限（GiB）", { exact: true }).fill("4");
   await page.getByLabel("CPU 逻辑核心数", { exact: true }).fill("2");
   assert.equal(await page.getByText("没有未保存的修改", { exact: true }).count(), 0);
+  await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "密码保险箱", exact: true }).click();
+  await page.getByRole("dialog", { name: "放弃尚未保存的资源配置？" }).getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(await page.getByLabel("内存上限（GiB）", { exact: true }).inputValue(), "4");
   await page.getByRole("button", { name: "返回工作台", exact: true }).click();
   const discard = page.getByRole("dialog", { name: "放弃尚未保存的修改？", exact: true });
   await discard.waitFor();
@@ -55,9 +58,10 @@ try {
   assert.equal(saves.length, count);
   await page.getByLabel("内存上限（GiB）", { exact: true }).fill("6");
   rejectSave = true;
+  const refreshed = page.waitForResponse(response => response.url().endsWith("/api/environment/resources") && response.request().method() === "GET" && response.ok());
   await page.getByRole("button", { name: "保存资源配置", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "资源配置保存失败" }).waitFor();
-  await page.waitForResponse(response => response.url().endsWith("/api/environment/resources") && response.request().method() === "GET" && response.ok());
+  await refreshed;
 
   assert.equal(await page.getByRole("alert").filter({ hasText: "资源配置保存失败" }).isVisible(), true);
   assert.equal(await page.getByLabel("内存上限（GiB）", { exact: true }).inputValue(), "6");

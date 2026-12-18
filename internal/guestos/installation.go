@@ -95,6 +95,10 @@ func (i Installation) Validate() error {
 // VerifyMediaDigest checks a user-selected local image against the SHA-256
 // supplied with the choice. The file is only read.
 func VerifyMediaDigest(ctx context.Context, path, expected string) error {
+	before, err := os.Stat(path)
+	if err != nil || !before.Mode().IsRegular() {
+		return errors.New("原安装镜像不可读，请恢复其原路径后重试")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return errors.New("原安装镜像不可读，请恢复其原路径后重试")
@@ -113,6 +117,11 @@ func VerifyMediaDigest(ctx context.Context, path, expected string) error {
 		if err != nil {
 			return fmt.Errorf("读取安装镜像失败：%w", err)
 		}
+	}
+	opened, err := f.Stat()
+	current, pathErr := os.Stat(path)
+	if err != nil || pathErr != nil || !os.SameFile(before, opened) || !os.SameFile(opened, current) || before.Size() != opened.Size() || !before.ModTime().Equal(opened.ModTime()) {
+		return errors.New("校验期间安装镜像发生变化，请重新选择")
 	}
 	if !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), expected) {
 		return errors.New("安装镜像的 SHA-256 与填写的值不一致，请核对镜像文件和校验值")
@@ -196,7 +205,8 @@ func matchPreparedMedia(chosen, ready hostimage.Plan) error {
 		return err
 	}
 	if ready.Path == "" || ready.Digest == "" || ready.Host != chosen.Host || ready.Version != chosen.Version || ready.Build != chosen.Build ||
-		ready.Format != chosen.Format || ready.URL != chosen.URL || (chosen.Digest != "" && ready.Digest != chosen.Digest) ||
+		ready.Format != chosen.Format || ready.URL != chosen.URL || ready.IntegrityURL != chosen.IntegrityURL ||
+		ready.IntegritySHA256 != chosen.IntegritySHA256 || (chosen.Digest != "" && !strings.EqualFold(ready.Digest, chosen.Digest)) ||
 		(chosen.Bytes != 0 && ready.Bytes != chosen.Bytes) || (chosen.Path != "" && ready.Path != chosen.Path) ||
 		(chosen.Modified != 0 && ready.Modified != chosen.Modified) {
 		return errors.New("已校验的系统材料与原安装选择不一致")
@@ -236,11 +246,11 @@ func FinishLinuxInstallation(profile string, id uuid.UUID) error {
 		return errors.New("Linux 安装记录已变化")
 	}
 	// Keep recovery information until the persistent image choice can be read.
-	system, err := hostimage.LinuxSystem(filepath.Join(profile, "state"))
+	source, err := hostimage.LinuxSource(filepath.Join(profile, "state"))
 	if err != nil {
 		return err
 	}
-	if system != installed.System {
+	if matchPreparedMedia(installed.Source, source) != nil {
 		return errors.New("Linux 安装尚未保存所选系统，保留安装记录以便继续")
 	}
 	return os.Remove(filepath.Join(profile, installRecord))

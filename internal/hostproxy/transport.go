@@ -74,7 +74,12 @@ func DownloadEnvironment() []string {
 }
 
 func transport(env *httpproxy.Config, system func(*http.Request) (*url.URL, error)) *http.Transport {
-	envProxy := env.ProxyFunc()
+	// Parse the same normalized address we validate. ProxyFunc silently
+	// ignores a proxy it cannot parse, including an address with spaces.
+	normalized := *env
+	normalized.HTTPProxy = strings.TrimSpace(env.HTTPProxy)
+	normalized.HTTPSProxy = strings.TrimSpace(env.HTTPSProxy)
+	envProxy := normalized.ProxyFunc()
 	return &http.Transport{
 		Proxy: func(req *http.Request) (*url.URL, error) {
 			value := env.HTTPProxy
@@ -123,7 +128,7 @@ func staticProxy(req *http.Request, httpProxy, httpsProxy, bypass string) (*url.
 			return nil, err
 		}
 	}
-	cfg := httpproxy.Config{HTTPProxy: httpProxy, HTTPSProxy: httpsProxy, NoProxy: strings.ReplaceAll(bypass, ";", ",")}
+	cfg := httpproxy.Config{HTTPProxy: strings.TrimSpace(httpProxy), HTTPSProxy: strings.TrimSpace(httpsProxy), NoProxy: strings.ReplaceAll(bypass, ";", ",")}
 	u, err := cfg.ProxyFunc()(req.URL)
 	if err != nil {
 		return nil, errors.New("主机代理设置无效，请检查系统代理设置")

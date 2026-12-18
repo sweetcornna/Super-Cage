@@ -329,3 +329,50 @@ func TestMobileUploadLimitsAndExpiry(t *testing.T) {
 	s.account.lock()
 	startUpload(t, s, map[string]any{"project": project, "dir": "", "name": "locked", "size": 1, "overwrite": false}, 423)
 }
+
+func TestMobileUploadFinishRequiresCurrentGrantAndDirectory(t *testing.T) {
+	s, project := mobileFileProject(t)
+	t.Cleanup(s.mobileUploads.close)
+	start := map[string]any{"project": project, "dir": "incoming", "name": "first.txt"}
+	finish := func(id string, status int) {
+		sum := sha256.Sum256(nil)
+		postFiles(t, s, "upload/finish", map[string]any{"id": id, "sha256": hex.EncodeToString(sum[:])}, status)
+	}
+	id := startUpload(t, s, start, 200)
+	dir := filepath.Join(project, "incoming")
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	finish(id, 409)
+	id = startUpload(t, s, start, 200)
+	if err := writePrivate(filepath.Join(s.profile, "projects.json"), sharedProjects{}); err != nil {
+		t.Fatal(err)
+	}
+	finish(id, 404)
+	for _, path := range []string{dir, moved} {
+		if entries, err := os.ReadDir(path); err != nil || len(entries) != 0 {
+			t.Fatal("unexpected file after refused upload", entries, err)
+		}
+	}
+}
+
+func TestMobileUploadKeepsNewChunkAndOtherWritersFile(t *testing.T) {
+	s, project := mobileFileProject(t)
+	t.Cleanup(s.mobileUploads.close)
+	id := startUpload(t, s, map[string]any{"project": project, "name": "shared", "size": 1}, 200)
+	postFiles(t, s, "upload/chunk", map[string]any{"id": id, "data": []byte("x")}, 200)
+	s.mobileUploads.expire(id) // the previous idle timer ran after the chunk
+	target := filepath.Join(project, "shared")
+	if err := os.WriteFile(target, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("x"))
+	postFiles(t, s, "upload/finish", map[string]any{"id": id, "sha256": hex.EncodeToString(sum[:])}, 409)
+	if got, err := os.ReadFile(target); err != nil || string(got) != "other" || len(uploadTemps(t, project)) != 0 {
+		t.Fatal("concurrent writer lost its file or temporary file leaked", string(got), err)
+	}
+}

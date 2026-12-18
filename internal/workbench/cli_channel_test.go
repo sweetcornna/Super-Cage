@@ -186,7 +186,7 @@ func TestArchivedCLIHistoryIsNotRediscovered(t *testing.T) {
 	if len(list) != 1 || list[0].Title != "保留用户命名" || !list[0].Pinned {
 		t.Fatal("discovery overwrote metadata", list)
 	}
-	if err := s.setSessionArchived(id, true, nil); err != nil {
+	if err := s.setSessionArchived(id, true, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	s.mobileCLI = mobileCLIStore{}
@@ -316,6 +316,7 @@ func sharedCLIWorkbench(t *testing.T) (*Server, string, *atomic.Bool) {
 	var resumed atomic.Bool
 	model := mobileTestModel(t, &resumed)
 	t.Cleanup(model.Close)
+	installAgentRouteFixture(t, home)
 	// The guest installs the client runtime component the channel helper
 	// imports (/usr/local/bin/client_runtime.py); the helper also looks next to itself.
 	runtimeDir := filepath.Join(home, ".local/share/cage/cli-channel-code")

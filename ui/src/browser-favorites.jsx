@@ -27,6 +27,7 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
   const search = useRef();
   const toggle = useRef();
   const savingRef = useRef(false);
+  const reading = useRef(null);
   const state = useRef();
   const favorite = data?.items.find((item) => item.url === current?.url);
   let canSave = false;
@@ -41,11 +42,16 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
     /* Browser internal pages cannot be bookmarked. */
   }
   const load = async () => {
+    if (reading.current || savingRef.current) return;
+    const controller = new AbortController();
+    reading.current = controller;
     try {
-      setData(await api("/favorites"));
+      setData(await api("/favorites", undefined, undefined, {}, { signal: controller.signal }));
       setError("");
     } catch (e) {
-      setError(e.message);
+      if (!controller.signal.aborted) setError(e.message);
+    } finally {
+      if (reading.current === controller) reading.current = null;
     }
   };
   const addCurrent = () => {
@@ -67,6 +73,7 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
   state.current = { open, editor, addCurrent, show, shortcuts };
   useEffect(() => {
     void load();
+    return () => { reading.current?.abort(); reading.current = null; };
   }, []);
   useEffect(() => {
     const add = () => state.current.shortcuts && state.current.addCurrent();
@@ -103,6 +110,7 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
     };
   }, [open, returnFocusRef]);
   const mutation = async (body) => {
+    reading.current?.abort();
     const next = await api("/favorites", body);
     setData(next);
     return next;

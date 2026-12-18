@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/sylvinus/agent-vm/internal/clipboardfiles"
 )
@@ -150,5 +151,13 @@ func TestGuestFileSelectionBoundsAndMissingSourceFail(t *testing.T) {
 		if err := run([]string{"copy", "--paths-stdin"}, strings.NewReader(input), io.Discard); err == nil {
 			t.Fatal("invalid selection succeeded")
 		}
+	}
+}
+
+func TestFrameReaderRetainsHeaderErrors(t *testing.T) {
+	input := io.MultiReader(bytes.NewReader([]byte{1, 0, 0, 0, 'a', 1, 0, 0, 0, 'b', 0}), iotest.ErrReader(io.ErrClosedPipe))
+	data, err := io.ReadAll(&framedInput{reader: input})
+	if string(data) != "ab" || err != io.ErrClosedPipe {
+		t.Fatalf("got %q, %v", data, err)
 	}
 }
