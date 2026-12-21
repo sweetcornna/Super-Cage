@@ -135,7 +135,7 @@ func (s *Server) restoreOrcaConnection(ctx context.Context) error {
 	rebind := cfg.BindMode == "tailscale" && status.BindMode == "tailscale" &&
 		status.TailscaleIP != "" && status.BindIP != status.TailscaleIP
 	if status.PID <= 0 || !status.Running || rebind {
-		if status.PID <= 0 || rebind {
+		if status.PID <= 0 || rebind && !status.Embedded {
 			free, e := s.orcaRestorePortFree(ctx, cfg, status)
 			if e != nil {
 				return e
@@ -165,6 +165,9 @@ func (s *Server) orcaRestorePortFree(ctx context.Context, cfg orcaConfig, status
 			return false, errors.New("Orca Server 等待 Tailscale 地址恢复")
 		}
 		address = ip.String()
+		if status.Embedded {
+			address = "127.0.0.2"
+		}
 	}
 	if hook := s.orca.restorePortProbe; hook != nil {
 		return hook(ctx, address, cfg.GuestPort)

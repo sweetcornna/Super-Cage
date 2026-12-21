@@ -17,7 +17,7 @@ Design principles:
 """
 import base64
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 import errno
 import fcntl
@@ -6681,6 +6681,29 @@ def _orca_ensure_guest_browser_wrapper():
     return str(ORCA_BROWSER_WRAPPER)
 
 
+def _orca_tailnet(path_str):
+    # tsnet 在用户空间监听。只有客机组件可以查询及同步托管的 Orca 端口。
+    control = HOME / ".config/cage-tailnet/control.json"
+    if sys.platform != "linux" or not control.is_file():
+        return _orca_tailscale_ip(path_str), None
+    record = read_json(control)
+    if not isinstance(record, dict) or not re.fullmatch(r"[a-f0-9]{64}", record.get("token", "")):
+        raise ValueError("内置 Tailscale 控制信息无效")
+    addr = urllib.parse.urlsplit("//" + record["address"])
+    if addr.hostname != "127.0.0.1" or not addr.port:
+        raise ValueError("内置 Tailscale 控制地址无效")
+    with closing(http.client.HTTPConnection("127.0.0.1", addr.port, timeout=2)) as conn:
+        conn.request("GET", "/orca", headers={"Authorization": "Bearer " + record["token"]})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                return "", 0
+            status = json.load(response)
+    ip = status["ip"]
+    if ip and ipaddress.ip_address(ip) not in ipaddress.IPv4Network("100.64.0.0/10"):
+        raise ValueError("内置 Tailscale 私网地址无效")
+    return ip, status["port"]
+
+
 def _orca_tailscale_ip(path_str=None):
     ts = shutil.which("tailscale", path=path_str or enriched_path())
     if not ts:
@@ -6713,12 +6736,11 @@ def _orca_tailscale_ip(path_str=None):
     return ""
 
 
-def _orca_resolve_bind_ip(bind_mode, path_str=None):
+def _orca_resolve_bind_ip(bind_mode, ts_ip):
     mode = str(bind_mode or "loopback").strip().lower()
     if mode == "loopback":
         return "127.0.0.1"
     if mode == "tailscale":
-        ts_ip = _orca_tailscale_ip(path_str)
         if not ts_ip:
             raise ValueError("未检测到已连接的 Tailscale 100.x IPv4 地址，请先在「设置 → Tailscale」中连接私有网络，或切回仅本机回环模式")
         return ts_ip
@@ -6981,6 +7003,9 @@ def orca_status(payload=None):
     binary = _orca_find_binary(path_str)
     version = _orca_read_version(binary, path_str) if binary else ""
     state = read_json(ORCA_STATE_FILE)
+    ts_ip, published_port = ("", None)
+    if payload.get("bind_mode") == "tailscale" or (isinstance(state, dict) and state.get("bind_mode") == "tailscale"):
+        ts_ip, published_port = _orca_tailnet(path_str)
     running = False
     pid = 0
     bind_ip = "127.0.0.1"
@@ -7009,7 +7034,10 @@ def orca_status(payload=None):
                 pid = cand_pid
                 bind_ip = cand_bind_ip
                 bind_mode = cand_bind_mode
-                running = _http_responsive(cand_bind_ip, requested_port, timeout=0.45)
+                backend = state.get("backend_ip", cand_bind_ip)
+                running = _http_responsive(backend, requested_port, timeout=0.45)
+                if cand_bind_mode == "tailscale" and published_port is not None:
+                    running = running and ts_ip == cand_bind_ip and published_port == requested_port
                 if isinstance(state_accounts, dict):
                     accounts = state_accounts
                 config_key = str(state.get("config_key") or "")
@@ -7029,7 +7057,8 @@ def orca_status(payload=None):
         "bind_ip": bind_ip,
         "bind_mode": bind_mode,
         "has_rollback": has_rollback,
-        "tailscale_ip": _orca_tailscale_ip(path_str),
+        "tailscale_ip": ts_ip,
+        "embedded_tailnet": published_port is not None,
         "platform": sys.platform,
         "accounts": accounts,
         "config_key": config_key,
@@ -7379,6 +7408,8 @@ def _orca_stop_locked(requested_port=None):
                 if not _stop_managed_pid(sup_pid, expected_identity=sup_ident, wait_secs=1.0):
                     raise ValueError(f"Orca 守护进程 ({sup_pid}) 未能终止，已保留运行状态文件")
     ORCA_STATE_FILE.unlink(missing_ok=True)
+    if isinstance(state, dict) and state.get("backend_ip") == "127.0.0.2":
+        _orca_tailnet(enriched_path())
     return {"running": False}
 
 
@@ -7543,7 +7574,11 @@ def orca_start(payload=None, restart=False):
         if not binary:
             raise ValueError("未找到 Orca Server，请先安装")
         version = _orca_read_version(binary, path_str)
-        bind_ip = _orca_resolve_bind_ip(bind_mode, path_str)
+        ts_ip, published_port = _orca_tailnet(path_str) if bind_mode == "tailscale" else ("", None)
+        bind_ip = _orca_resolve_bind_ip(bind_mode, ts_ip)
+        # 127.0.0.2 留在客机内，不触发 Lima 对 127.0.0.1 的宿主机自动转发。
+        embedded = bind_mode == "tailscale" and published_port is not None
+        backend_ip = "127.0.0.2" if embedded else bind_ip
 
         existing = read_json(ORCA_STATE_FILE)
         if restart:
@@ -7562,9 +7597,11 @@ def orca_start(payload=None, restart=False):
                 and isinstance(old_pid, int)
                 and old_port == port
                 and old_bind_ip == bind_ip
+                and existing.get("backend_ip", old_bind_ip) == backend_ip
+                and (not embedded or published_port == port)
                 and existing.get("bindings_hash") == bindings_hash
                 and pid_state == "matched"
-                and _http_responsive(bind_ip, port, timeout=0.45)
+                and _http_responsive(backend_ip, port, timeout=0.45)
             ):
                 if config_key and existing.get("config_key") != config_key:
                     existing["config_key"] = config_key
@@ -7580,7 +7617,8 @@ def orca_start(payload=None, restart=False):
                     "port": port,
                     "bind_ip": bind_ip,
                     "bind_mode": bind_mode,
-                    "tailscale_ip": _orca_tailscale_ip(path_str),
+                    "tailscale_ip": ts_ip,
+                    "embedded_tailnet": published_port is not None,
                     "accounts": existing.get("accounts") or {},
                     "config_key": existing.get("config_key") or "",
                 }
@@ -7592,7 +7630,9 @@ def orca_start(payload=None, restart=False):
         extra_env, shim_prefixes, _ = _orca_prepare_bindings(bindings, path_str)
         env = _orca_base_env(path_str, extra_env=extra_env, shim_prefixes=shim_prefixes, terminal_memory_max=terminal_memory_max)
 
-        cmd = [binary, "serve", "--bind", bind_ip, "--port", str(port), "--no-pairing", "--refuse-public"]
+        cmd = [binary, "serve", "--bind", backend_ip, "--port", str(port), "--no-pairing", "--refuse-public"]
+        if embedded:
+            cmd.extend(["--pairing-address", bind_ip])
         workspace = str(payload.get("workspace") or "").strip()
         cwd = workspace if workspace and Path(workspace).is_dir() else str(HOME)
 
@@ -7650,7 +7690,7 @@ def orca_start(payload=None, restart=False):
                         tail = _redact_t3_log_tail(ORCA_LOG_FILE)
                         suffix = f"：{tail}" if tail else ""
                         return False, rc, child_pid, sup_proc.pid, f"Orca Server 启动失败（退出码 {rc}）{suffix}"
-                    if child_pid and _http_responsive(bind_ip, port, timeout=0.45):
+                    if child_pid and _http_responsive(backend_ip, port, timeout=0.45):
                         return True, 0, child_pid, sup_proc.pid, ""
                     time.sleep(0.12)
 
@@ -7686,6 +7726,7 @@ def orca_start(payload=None, restart=False):
             "supervisor_identity": _pid_identity(sup_pid),
             "port": port,
             "bind_ip": bind_ip,
+            "backend_ip": backend_ip,
             "bind_mode": bind_mode,
             "version": version,
             "binary": binary,
@@ -7697,8 +7738,14 @@ def orca_start(payload=None, restart=False):
         try:
             if not state["pid_identity"] or not state["supervisor_identity"]:
                 raise ValueError("无法确认新 Orca Server 进程身份")
+            if embedded:
+                state["boot_id"] = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+                state["proc_inode"] = Path(f"/proc/{child_pid}").stat().st_ino
             atomic_write_json(ORCA_STATE_FILE, state, mode=0o600)
+            if embedded and _orca_tailnet(path_str) != (bind_ip, port):
+                raise ValueError("内置 Tailscale 未能监听 Orca 端口，请检查私网连接与环境组件版本")
         except (OSError, ValueError):
+            ORCA_STATE_FILE.unlink(missing_ok=True)
             # A service without a committed process record cannot own an account.
             if state["supervisor_identity"]:
                 _stop_managed_pid(sup_pid, expected_identity=state["supervisor_identity"], wait_secs=1.5)
@@ -7722,7 +7769,8 @@ def orca_start(payload=None, restart=False):
             "port": port,
             "bind_ip": bind_ip,
             "bind_mode": bind_mode,
-            "tailscale_ip": _orca_tailscale_ip(path_str),
+            "tailscale_ip": ts_ip,
+            "embedded_tailnet": published_port is not None,
             "accounts": accounts,
             "config_key": config_key,
         }

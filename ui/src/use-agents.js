@@ -508,8 +508,8 @@ export function useOrca({ vmRunning = false, ready = false, job = null } = {}) {
       setData((prev) => (prev ? {
         ...prev,
         running: true,
-        tunnel_active: true,
-        tunnel_port: result.tunnel_port || prev.tunnel_port,
+        tunnel_active: result.tunnel_port > 0,
+        tunnel_port: result.tunnel_port ?? prev.tunnel_port,
         tunnel_endpoint: result.endpoint || prev.tunnel_endpoint,
         paired: Boolean(result.paired),
         paired_name: result.environment_name || prev.paired_name,

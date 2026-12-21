@@ -10,6 +10,7 @@
 
 ### 修复 (Fixed)
 
+- Linux 客机支持通过内置 Tailscale 连接 Orca Desktop 和 Orca Mobile。更新环境组件后，在 Orca Server 设置中选择「Tailscale 私有网络」并重新配对。
 - 使用 Lima 的 Linux 客机自动分配 Orca 本机隧道端口时避开客机端口。保留已有配对和隧道地址，遇到端口冲突时可在 Orca 设置中指定另一个空闲端口。Windows 主机恢复 SSH 本地通道就绪检测。
 - 在已共享的父项目下打开子项目时，跳过对当前用户已有目录的所有权修改，避免 SSHFS 拒绝操作导致挂载失败。
 

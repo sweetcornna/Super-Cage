@@ -16,6 +16,29 @@ import (
 	"github.com/sylvinus/agent-vm/internal/localorca"
 )
 
+func TestOrcaPrivatePairingUsesGuestForBothClients(t *testing.T) {
+	s := &Server{}
+	cfg := orcaConfig{BindMode: "tailscale", GuestPort: 16768, HostTunnelPort: 16769}
+	st := orcaGuestStatus{BindMode: cfg.BindMode, Port: cfg.GuestPort, Running: true, BindIP: "100.64.0.8", TailscaleIP: "100.64.0.8"}
+	for _, mobile := range []bool{false, true} {
+		addr, err := s.orcaPairAddress(t.Context(), &cfg, st, mobile)
+		if err != nil || addr != "100.64.0.8:16768" || cfg.effectiveTunnelPort() != 0 {
+			t.Fatalf("mobile=%t addr=%s err=%v", mobile, addr, err)
+		}
+		for _, ip := range []string{"", "127.0.0.1", "100.64.0.9"} {
+			changed := st
+			changed.TailscaleIP = ip
+			if _, err := s.orcaPairAddress(t.Context(), &cfg, changed, mobile); err == nil {
+				t.Fatalf("accepted stale or invalid address %q", ip)
+			}
+		}
+	}
+	cfg.BindMode = "loopback"
+	if _, err := s.orcaPairAddress(t.Context(), &cfg, st, true); err == nil {
+		t.Fatal("offered a local-only service to a phone")
+	}
+}
+
 func TestOrcaAutoPortAvoidsLimaGuestListener(t *testing.T) {
 	s := &Server{profile: t.TempDir()}
 	cfg := defaultOrcaConfig(s.profile)
