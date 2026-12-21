@@ -16,6 +16,36 @@ import (
 	"github.com/sylvinus/agent-vm/internal/localorca"
 )
 
+func TestOrcaAutoPortAvoidsLimaGuestListener(t *testing.T) {
+	s := &Server{profile: t.TempDir()}
+	cfg := defaultOrcaConfig(s.profile)
+	// 客机启动前，宿主同号端口可能仍然空闲。旧配置也可能已记住该端口。
+	for _, saved := range []int{0, cfg.GuestPort} {
+		cfg.AutoTunnelPort = saved
+		if !s.ensureOrcaHostTunnelPort(t.Context(), &cfg) || cfg.AutoTunnelPort == cfg.GuestPort || cfg.AutoTunnelPort == 0 {
+			t.Fatalf("guest=%d saved=%d allocated=%d", cfg.GuestPort, saved, cfg.AutoTunnelPort)
+		}
+		if s.ensureOrcaHostTunnelPort(t.Context(), &cfg) {
+			t.Fatal("reallocated a distinct saved port")
+		}
+	}
+	cfg.AutoTunnelPort = cfg.GuestPort
+	cfg.PairedEnvID = "saved"
+	if s.ensureOrcaHostTunnelPort(t.Context(), &cfg) {
+		t.Fatal("changed an already paired endpoint")
+	}
+	cfg.PairedEnvID = ""
+	cfg.RunIntent = &orcaRunIntent{Service: true, Tunnel: true}
+	if s.ensureOrcaHostTunnelPort(t.Context(), &cfg) {
+		t.Fatal("changed a previously opened tunnel used by manual pairing")
+	}
+	cfg.RunIntent = nil
+	cfg.HostTunnelPort = cfg.GuestPort
+	if s.ensureOrcaHostTunnelPort(t.Context(), &cfg) {
+		t.Fatal("overrode an explicit host port")
+	}
+}
+
 func TestOrcaConfigLifecycleAutoPairAndSecurityBoundaries(t *testing.T) {
 	s := testServer(t)
 	s.ready = true

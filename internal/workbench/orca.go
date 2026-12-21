@@ -240,7 +240,11 @@ func (s *Server) orcaLocalDesktopAllowed(r *http.Request) bool {
 }
 
 func (s *Server) ensureOrcaHostTunnelPort(ctx context.Context, cfg *orcaConfig) bool {
-	if cfg.effectiveTunnelPort() != 0 {
+	// Lima 会在客机开始监听后自动转发同号端口。分配时它可能仍然空闲。
+	// 手动配对链接没有 PairedEnvID。曾成功开启的隧道在恢复时也要保留地址。
+	lima := s.macosGuest == nil && s.windowsGuest == nil && !containerenv.Configured(s.profile)
+	remembered := cfg.PairedEnvID != "" || cfg.RunIntent != nil && cfg.RunIntent.Tunnel
+	if cfg.HostTunnelPort != 0 || cfg.AutoTunnelPort != 0 && (!lima || remembered || cfg.AutoTunnelPort != cfg.GuestPort) {
 		return false
 	}
 	reserved := map[int]bool{}
@@ -248,6 +252,9 @@ func (s *Server) ensureOrcaHostTunnelPort(ctx context.Context, cfg *orcaConfig) 
 		scanCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		reserved = s.localOrcaClient(inst).UsedLoopbackPorts(scanCtx)
 		cancel()
+	}
+	if lima {
+		reserved[cfg.GuestPort] = true
 	}
 	cfg.AutoTunnelPort = pickFreeOrcaTunnelPort(defaultOrcaPort, reserved)
 	return true
@@ -501,6 +508,9 @@ func (s *Server) orcaConfigHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if cfg.HostTunnelPort != *in.HostTunnelPort {
 			closeTunnel = true
+			if *in.HostTunnelPort == 0 && cfg.AutoTunnelPort == cfg.GuestPort {
+				cfg.AutoTunnelPort = 0
+			}
 		}
 		cfg.HostTunnelPort = *in.HostTunnelPort
 	}

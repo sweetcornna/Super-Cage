@@ -51,6 +51,13 @@ func sshEnvironment() []string {
 	// OpenSSH needs Windows system directories but must not inherit keys,
 	// SSH_AUTH_SOCK, proxy settings or user-supplied SSH configuration.
 	// Win32-OpenSSH requires ProgramData before it initializes stderr.
-	return []string{"SystemRoot=" + os.Getenv("SystemRoot"), "WINDIR=" + os.Getenv("WINDIR"), "ProgramData=" + os.Getenv("ProgramData"), "TEMP=" + os.TempDir(), "TMP=" + os.TempDir(), "PATH=" + filepath.Dir(sshExecutable()), "LANG=C", "LC_ALL=C", "TERM=xterm-256color"}
+	// Win32-OpenSSH 通过 COMSPEC 执行 LocalCommand。限定系统解释器，避免继承用户指定的程序。
+	root := os.Getenv("SystemRoot")
+	return []string{
+		"SystemRoot=" + root, "WINDIR=" + os.Getenv("WINDIR"), "ProgramData=" + os.Getenv("ProgramData"),
+		"TEMP=" + os.TempDir(), "TMP=" + os.TempDir(), "PATH=" + filepath.Dir(sshExecutable()),
+		"COMSPEC=" + filepath.Join(root, "System32", "cmd.exe"),
+		"LANG=C", "LC_ALL=C", "TERM=xterm-256color",
+	}
 }
 func defaultKeyboard() string { return "native" }
