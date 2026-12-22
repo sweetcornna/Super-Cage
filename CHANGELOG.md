@@ -8,6 +8,10 @@
 
 <!-- 后续面向用户的改动请按分类记录在此处，发布时归档至对应版本节。 -->
 
+### 修复 (Fixed)
+
+- 出口屏蔽 IP 归属地查询网站时，改由 Cloudflare 确认出口的国家和时区，不再因此无法联网；出口 IP 检测增加第三家服务。查询仍全部经过所选代理。出口规则选择「同一州／省」或「同一城市」时不适用（[#73](https://github.com/sweetcornna/Super-Cage/issues/73)）。
+
 ## [0.1.41] - 2026-12-22
 
 [发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.41)

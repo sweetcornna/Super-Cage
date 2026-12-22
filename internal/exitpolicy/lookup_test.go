@@ -59,7 +59,7 @@ func TestLocationFallbackStaysOnHTTPSAndRejectsUnknownEvidence(t *testing.T) {
 		}
 		return &http.Response{StatusCode: code, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
-	loc, err := Lookup(context.Background(), client, net.ParseIP("8.8.8.8"))
+	loc, err := Lookup(context.Background(), client, net.ParseIP("8.8.8.8"), true)
 	if err != nil || count != 4 || loc.CountryCode != "US" {
 		t.Fatal(err, count, loc)
 	}

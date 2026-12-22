@@ -81,6 +81,13 @@ func (p Policy) NeedsBinding() bool {
 	return p.Scope != "any" && (p.CountryCode == "" || (p.Scope == "region" || p.Scope == "city") && p.Region == "" || p.Scope == "city" && p.City == "")
 }
 
+// NeedsRegion reports whether the rule names a state or province, so a location
+// without one cannot decide it.
+func (p Policy) NeedsRegion() bool {
+	p = p.Normalized()
+	return p.Mode == "dynamic" && (p.Scope == "region" || p.Scope == "city")
+}
+
 // BindMissing is used only for a previously unconfigured anchor. It leaves
 // existing values intact, including when the new observation violates them.
 func (p Policy) BindMissing(location Location) Policy {
