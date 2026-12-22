@@ -51,10 +51,14 @@ func TestOrcaSettingsPersistOfflineAndKeepAutomaticMode(t *testing.T) {
 	if guestCalls.Load() != 0 {
 		t.Fatal("editing a disabled integration contacted the guest")
 	}
-	if fixed.Enabled || fixed.GuestPort != 17023 || fixed.HostTunnelPort != 17426 || fixed.TunnelPort != 17426 ||
+	if fixed.Enabled || fixed.GuestPort != 17023 || fixed.HostTunnelPort != 17426 || fixed.TunnelPort != 0 ||
 		fixed.ServerName != "Lab Orca" || fixed.BindMode != "tailscale" || fixed.AutoSyncProjects ||
 		fixed.TerminalMemoryMax != "512M" || fixed.AccountBindings["claude"] != "default" {
 		t.Fatalf("offline config did not persist: %+v", fixed)
+	}
+	// The private network needs no local tunnel; the saved port is for loopback.
+	if local := post(`{"bind_mode":"loopback"}`); local.TunnelPort != 17426 {
+		t.Fatalf("loopback mode did not use the saved tunnel port: %+v", local)
 	}
 	automatic := post(`{"enabled":true,"host_tunnel_port":0}`)
 	if !automatic.Enabled || automatic.HostTunnelPort != 0 || automatic.TunnelPort < 1024 {

@@ -55,7 +55,12 @@ func (n *node) serveDial(listener net.Listener) error {
 		// The existing SSH transport uses Bearer authentication. Standard proxy
 		// clients use Proxy-Authorization so credentials never reach the peer.
 		standardProxy := len(r.Header.Values("Proxy-Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Proxy-Authorization")), []byte(proxyAuth)) == 1
-		controlClient := r.Method == "CONNECT" && len(r.Header.Values("Origin")) == 0 && len(r.Header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(controlAuth)) == 1
+		private := len(r.Header.Values("Origin")) == 0 && len(r.Header.Values("Authorization")) == 1 && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(controlAuth)) == 1
+		if private && r.Method == http.MethodGet && r.RequestURI == "/orca" && r.Host == record.Address {
+			n.orcaStatus(w, r)
+			return
+		}
+		controlClient := r.Method == "CONNECT" && private
 		if !standardProxy && !controlClient {
 			w.Header().Set("Proxy-Authenticate", `Basic realm="Cage Tailscale"`)
 			http.Error(w, "Proxy authentication required", http.StatusProxyAuthRequired)

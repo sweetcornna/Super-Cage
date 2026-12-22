@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -108,6 +109,9 @@ func (c orcaConfig) normalized(profileDir string) orcaConfig {
 }
 
 func (c orcaConfig) effectiveTunnelPort() int {
+	if c.BindMode == "tailscale" {
+		return 0
+	}
 	if c.HostTunnelPort != 0 {
 		return c.HostTunnelPort
 	}
@@ -125,6 +129,7 @@ type orcaGuestStatus struct {
 	BindMode    string            `json:"bind_mode,omitempty"`
 	HasRollback bool              `json:"has_rollback,omitempty"`
 	TailscaleIP string            `json:"tailscale_ip,omitempty"`
+	Embedded    bool              `json:"embedded_tailnet,omitempty"`
 	Platform    string            `json:"platform,omitempty"`
 	Accounts    map[string]string `json:"accounts,omitempty"`
 	ConfigKey   string            `json:"config_key,omitempty"`
@@ -240,7 +245,14 @@ func (s *Server) orcaLocalDesktopAllowed(r *http.Request) bool {
 }
 
 func (s *Server) ensureOrcaHostTunnelPort(ctx context.Context, cfg *orcaConfig) bool {
-	if cfg.effectiveTunnelPort() != 0 {
+	if cfg.BindMode == "tailscale" {
+		return false
+	}
+	// Lima 会在客机开始监听后自动转发同号端口。分配时它可能仍然空闲。
+	// 手动配对链接没有 PairedEnvID。曾成功开启的隧道在恢复时也要保留地址。
+	lima := s.macosGuest == nil && s.windowsGuest == nil && !containerenv.Configured(s.profile)
+	remembered := cfg.PairedEnvID != "" || cfg.RunIntent != nil && cfg.RunIntent.Tunnel
+	if cfg.HostTunnelPort != 0 || cfg.AutoTunnelPort != 0 && (!lima || remembered || cfg.AutoTunnelPort != cfg.GuestPort) {
 		return false
 	}
 	reserved := map[int]bool{}
@@ -248,6 +260,9 @@ func (s *Server) ensureOrcaHostTunnelPort(ctx context.Context, cfg *orcaConfig) 
 		scanCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		reserved = s.localOrcaClient(inst).UsedLoopbackPorts(scanCtx)
 		cancel()
+	}
+	if lima {
+		reserved[cfg.GuestPort] = true
 	}
 	cfg.AutoTunnelPort = pickFreeOrcaTunnelPort(defaultOrcaPort, reserved)
 	return true
@@ -304,6 +319,7 @@ func (s *Server) probeOrcaStatus(ctx context.Context, port int, force bool) (orc
 			}
 		}
 		call := &orcaProbeCall{done: make(chan struct{}), port: port, forced: force, generation: m.statusGeneration}
+		bindMode := m.config.BindMode
 		m.probeInflight = call
 		m.mu.Unlock()
 
@@ -313,7 +329,7 @@ func (s *Server) probeOrcaStatus(ctx context.Context, port int, force bool) (orc
 		var st orcaGuestStatus
 		if err == nil {
 			probeCtx, cancel := context.WithTimeout(s.lifetimeContext(), statusProbeTimeout)
-			err = s.runAgentRuntime(probeCtx, "orca-status", map[string]any{"port": port}, &st)
+			err = s.runAgentRuntime(probeCtx, "orca-status", map[string]any{"port": port, "bind_mode": bindMode}, &st)
 			cancel()
 		}
 		if err == nil && st.Port == 0 {
@@ -387,11 +403,16 @@ func (s *Server) orcaStatusPayload(r *http.Request, force bool) (map[string]any,
 		effectiveTunnelPort = tunnelPort
 	}
 	tunnelEndpoint := ""
-	if effectiveTunnelPort > 0 {
+	if cfg.BindMode == "tailscale" {
+		effectiveTunnelPort = 0
+		if addr, err := orcaPrivateAddress(cfg, st); err == nil {
+			tunnelEndpoint = "ws://" + addr
+		}
+	} else if effectiveTunnelPort > 0 {
 		tunnelEndpoint = fmt.Sprintf("ws://127.0.0.1:%d", effectiveTunnelPort)
 	}
 
-	paired := cfg.PairedEnvID != ""
+	paired := cfg.PairedEnvID != "" && tunnelEndpoint != ""
 	pairedName := ""
 	if canAutoPair && cfg.Enabled && tunnelEndpoint != "" {
 		checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -501,6 +522,9 @@ func (s *Server) orcaConfigHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if cfg.HostTunnelPort != *in.HostTunnelPort {
 			closeTunnel = true
+			if *in.HostTunnelPort == 0 && cfg.AutoTunnelPort == cfg.GuestPort {
+				cfg.AutoTunnelPort = 0
+			}
 		}
 		cfg.HostTunnelPort = *in.HostTunnelPort
 	}
@@ -777,14 +801,16 @@ func (s *Server) ensureManagedOrcaRunning(ctx context.Context, restart bool, wor
 	legacyJSON, _ := json.Marshal([]any{cfg.BindMode, cfg.TerminalMemoryMax, cfg.AccountBindings, true})
 	legacyMagpieKey := fmt.Sprintf("%x", sha256.Sum256(legacyJSON))
 	probeCtx, cancelProbe := context.WithTimeout(ctx, s.statusProbeWaitTimeout())
-	previous, err := s.probeOrcaStatus(probeCtx, cfg.GuestPort, restart)
+	previous, err := s.probeOrcaStatus(probeCtx, cfg.GuestPort, restart || cfg.BindMode == "tailscale")
 	cancelProbe()
 	if err != nil {
 		return cfg, previous, err
 	}
 	// A legacy guest process has no config key or account metadata. Keep its
 	// existing session on open; an explicit restart adopts recorded bindings.
-	if !restart && previous.Running && (previous.ConfigKey == configKey || previous.ConfigKey == legacyMagpieKey || previous.ConfigKey == "") {
+	// Only a reported, different listen mode replaces a running service.
+	sameMode := previous.BindMode == "" || previous.BindMode == cfg.BindMode
+	if !restart && previous.Running && sameMode && (previous.ConfigKey == configKey || previous.ConfigKey == legacyMagpieKey || previous.ConfigKey == "") {
 		if cfg.AutoSyncProjects {
 			if projects := s.orcaProjectGuestPaths(); len(projects) > 0 {
 				syncCtx, cancelSync := context.WithTimeout(ctx, 15*time.Second)
@@ -956,18 +982,18 @@ func (s *Server) orcaOpenHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, _, err := s.ensureManagedOrcaRunning(r.Context(), false, in.Workspace)
+	cfg, st, err := s.ensureManagedOrcaRunning(r.Context(), false, in.Workspace)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	tun, err := s.ensureRememberedOrcaTunnel(r.Context(), &cfg)
+	addr, err := s.orcaPairAddress(r.Context(), &cfg, st, false)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 
-	endpoint := fmt.Sprintf("ws://127.0.0.1:%d", tun.hostPort)
+	endpoint := "ws://" + addr
 	client := s.localOrcaClient(inst)
 
 	existing, findErr := client.FindEnvironmentByEndpoint(r.Context(), endpoint)
@@ -989,11 +1015,6 @@ func (s *Server) orcaOpenHTTP(w http.ResponseWriter, r *http.Request) {
 			s.orca.mu.Unlock()
 		}
 	} else {
-		if existing != nil {
-			_ = client.RemoveEnvironment(r.Context(), existing.ID)
-		} else if cfg.PairedEnvID != "" {
-			_ = client.RemoveEnvironment(r.Context(), cfg.PairedEnvID)
-		}
 		var pairRes struct {
 			Available  bool   `json:"available"`
 			PairingURL string `json:"pairing_url"`
@@ -1003,7 +1024,7 @@ func (s *Server) orcaOpenHTTP(w http.ResponseWriter, r *http.Request) {
 		pairErr := s.runAgentRuntime(pairCtx, "orca-pair", map[string]any{
 			"mobile":  false,
 			"rotate":  in.ForceRepair,
-			"address": fmt.Sprintf("127.0.0.1:%d", tun.hostPort),
+			"address": addr,
 		}, &pairRes)
 		cancel()
 		if pairErr != nil || !pairRes.Available || pairRes.PairingURL == "" {
@@ -1013,6 +1034,7 @@ func (s *Server) orcaOpenHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("生成 Orca 配对码失败: %v", pairErr), http.StatusBadGateway)
 			return
 		}
+		// Orca 在服务端接受配对后更新同一服务器的已有记录。
 		added, addErr := client.AddEnvironment(r.Context(), cfg.ServerName, pairRes.PairingURL)
 		if addErr != nil {
 			http.Error(w, fmt.Sprintf("自动配对本机 Orca 客户端失败: %v", addErr), http.StatusBadGateway)
@@ -1024,10 +1046,18 @@ func (s *Server) orcaOpenHTTP(w http.ResponseWriter, r *http.Request) {
 			envName = added.Name
 		}
 		if envID != "" {
+			priorID := cfg.PairedEnvID
 			cfg.PairedEnvID = envID
 			s.orca.mu.Lock()
-			_ = s.saveOrcaConfigLocked(cfg)
+			saveErr := s.saveOrcaConfigLocked(cfg)
 			s.orca.mu.Unlock()
+			if saveErr != nil {
+				http.Error(w, saveErr.Error(), http.StatusInternalServerError)
+				return
+			}
+			if existing == nil && priorID != "" && priorID != envID {
+				_ = client.RemoveEnvironment(r.Context(), priorID)
+			}
 		}
 	}
 
@@ -1047,9 +1077,32 @@ func (s *Server) orcaOpenHTTP(w http.ResponseWriter, r *http.Request) {
 		"environment_id":   envID,
 		"environment_name": envName,
 		"endpoint":         endpoint,
-		"tunnel_port":      tun.hostPort,
+		"tunnel_port":      cfg.effectiveTunnelPort(),
 		"guest_workspace":  guestWorkspace,
 	})
+}
+
+func orcaPrivateAddress(cfg orcaConfig, st orcaGuestStatus) (string, error) {
+	ip, err := netip.ParseAddr(st.TailscaleIP)
+	if err != nil || !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) ||
+		!st.Running || st.BindMode != "tailscale" || st.BindIP != st.TailscaleIP || st.Port != cfg.GuestPort {
+		return "", errors.New("Orca 尚未在客机私网地址监听，请检查 Tailscale 连接并更新环境组件")
+	}
+	return fmt.Sprintf("%s:%d", ip, cfg.GuestPort), nil
+}
+
+func (s *Server) orcaPairAddress(ctx context.Context, cfg *orcaConfig, st orcaGuestStatus, mobile bool) (string, error) {
+	if cfg.BindMode == "tailscale" {
+		return orcaPrivateAddress(*cfg, st)
+	}
+	if mobile {
+		return "", errors.New("手机配对需要先在「设置 → 集成 → Orca Server → 高级设置」选择「Tailscale 私有网络」，并让手机加入同一私网")
+	}
+	tun, err := s.ensureRememberedOrcaTunnel(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
+	return tun.authority, nil
 }
 
 func (s *Server) orcaPairHTTP(w http.ResponseWriter, r *http.Request) {
@@ -1071,22 +1124,16 @@ func (s *Server) orcaPairHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	addr := strings.TrimSpace(in.Address)
-	if addr == "" {
-		if in.Mobile || cfg.BindMode == "tailscale" {
-			if st.TailscaleIP != "" {
-				addr = fmt.Sprintf("%s:%d", st.TailscaleIP, cfg.GuestPort)
-			} else if in.Mobile {
-				http.Error(w, "手机端 Orca Mobile 配对需要先启用并连接 Tailscale 私有网络，或手动指定可达地址", http.StatusConflict)
-				return
-			}
+	if addr == "" || cfg.BindMode == "tailscale" {
+		requested := addr
+		addr, err = s.orcaPairAddress(r.Context(), &cfg, st, in.Mobile)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
 		}
-		if addr == "" {
-			tun, tunErr := s.ensureRememberedOrcaTunnel(r.Context(), &cfg)
-			if tunErr != nil {
-				http.Error(w, tunErr.Error(), http.StatusBadGateway)
-				return
-			}
-			addr = fmt.Sprintf("127.0.0.1:%d", tun.hostPort)
+		if requested != "" && requested != addr {
+			http.Error(w, "私网模式请使用当前客机的 Tailscale 地址", http.StatusConflict)
+			return
 		}
 	} else if strings.HasPrefix(addr, "127.0.0.1:") || strings.HasPrefix(addr, "localhost:") {
 		if _, tunErr := s.ensureRememberedOrcaTunnel(r.Context(), &cfg); tunErr != nil {
@@ -1149,7 +1196,7 @@ func (s *Server) orcaActionHTTP(w http.ResponseWriter, r *http.Request) {
 		if action == "restart" {
 			s.closeOrcaTunnel()
 		}
-		if s.orcaLocalDesktopAllowed(r) && (cfg.BindMode == "loopback" || cfg.RunIntent != nil && cfg.RunIntent.Tunnel) {
+		if s.orcaLocalDesktopAllowed(r) && cfg.BindMode == "loopback" {
 			if _, err := s.ensureRememberedOrcaTunnel(r.Context(), &cfg); err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return

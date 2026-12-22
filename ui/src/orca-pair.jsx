@@ -6,7 +6,7 @@ import "./segmented.css";
 import "./orca-pair.css";
 
 const devices = {
-  desktop: ["电脑", "在 Orca 中打开 Settings → Remote Orca Servers → Add Server，粘贴这个链接。使用期间保持 Super Cage 解锁。"],
+  desktop: ["电脑", "在 Orca 中打开 Settings → Remote Orca Servers → Add Server，粘贴这个链接。"],
   mobile: ["手机", "用 Orca Mobile 扫码或粘贴链接。客机和手机须在同一个 Tailscale 网络。"],
 };
 
@@ -50,7 +50,7 @@ export function OrcaPairModal({ onClose, store }) {
           {Object.entries(devices).map(([id, [name]]) => <button key={id} type="button" role="tab" aria-selected={device === id}
             className={device === id ? "selected" : ""} disabled={loading} onClick={() => setDevice(id)}>{name}</button>)}
         </div>
-        <p>{devices[device][1]}</p>
+        <p>{devices[device][1]}{device === "desktop" && (store.bind_mode === "tailscale" ? "客机和电脑须在同一个 Tailscale 网络。" : "使用期间保持 Super Cage 解锁。")}</p>
         {error && <div className="error-message" role="alert">{error}</div>}
         {loading ? <p role="status"><LoaderCircle size={14} className="spin" /> 正在生成配对码…</p> : offer?.pairing_url && <>
           {offer.qr && <pre className="orca-pair-qr" aria-label="Orca Mobile 配对二维码">{offer.qr}</pre>}
