@@ -8,6 +8,10 @@
 
 <!-- 后续面向用户的改动请按分类记录在此处，发布时归档至对应版本节。 -->
 
+## [0.1.41] - 2026-12-22
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.41)
+
 ### 变更 (Changed)
 
 - 侧栏只保留工作台、浏览器、账号管理和已启用的集成，其余入口收进可展开的「更多」；首页环境就绪后收成一行，不再重复项目列表与状态文字。
@@ -16,6 +20,11 @@
 ### 性能优化 (Performance)
 
 - 工作台首次加载的资源减少约 28%（gzip 后 364 KB 降至 262 KB），账号管理、初始化向导、集成设置和插画改为用到时再加载。
+
+### 破坏性变更与升级注意 (Breaking / Upgrade Notes)
+
+- 从 0.1.40 升级无需更新客机组件，也无需迁移配置。
+- Claude Desktop、Claude Science、Tailscale、虚拟机、SSH、设备和本机终端移到侧栏「更多」；原「设置 → Orca Server」「设置 → T3 Code」和 Agent CLI 页中的 Magpie、Herdr 移到「设置 → 集成」。
 
 ## [0.1.40] - 2026-12-18
 
@@ -135,7 +144,8 @@
 
 - 从 Windows 0.1.34 或更早版本升级，需先手动下载安装一次。本版用测试程序验证了更新流程，尚未实测正式应用跨版本更新或虚拟机运行中的更新。
 
-[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.40...HEAD
+[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.41...HEAD
+[0.1.41]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.37...v0.1.38
