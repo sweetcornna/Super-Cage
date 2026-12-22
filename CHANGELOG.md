@@ -8,9 +8,17 @@
 
 <!-- 后续面向用户的改动请按分类记录在此处，发布时归档至对应版本节。 -->
 
+## [0.1.42] - 2026-12-22
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.42)
+
 ### 修复 (Fixed)
 
 - 出口屏蔽 IP 归属地查询网站时，改由 Cloudflare 确认出口的国家和时区，不再因此无法联网；出口 IP 检测增加第三家服务。查询仍全部经过所选代理。出口规则选择「同一州／省」或「同一城市」时不适用（[#73](https://github.com/sweetcornna/Super-Cage/issues/73)）。
+
+### 破坏性变更与升级注意 (Breaking / Upgrade Notes)
+
+- 从 0.1.41 升级无需更新客机组件，也无需迁移配置。从 0.1.40 或更早版本升级，仍需按 0.1.41 的说明点击「更新环境组件」。
 
 ## [0.1.41] - 2026-12-22
 
@@ -155,7 +163,8 @@
 
 - 从 Windows 0.1.34 或更早版本升级，需先手动下载安装一次。本版用测试程序验证了更新流程，尚未实测正式应用跨版本更新或虚拟机运行中的更新。
 
-[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.41...HEAD
+[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.42...HEAD
+[0.1.42]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.38...v0.1.39
