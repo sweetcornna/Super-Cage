@@ -11,12 +11,28 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/lima-vm/sshocker/pkg/reversesshfs"
 	"github.com/pkg/sftp"
 )
+
+func TestOwnedProjectMountDirectory(t *testing.T) {
+	parent := t.TempDir()
+	child := "child's project"
+	if err := os.Mkdir(filepath.Join(parent, child), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// 仅允许 Bash 内建命令。已归当前用户所有的目录无需任何提权操作。
+	cmd := exec.Command("bash", "--noprofile", "--norc")
+	cmd.Dir = parent
+	cmd.Stdin = strings.NewReader("PATH=/nonexistent\n" + projectMountDirectory(shellescape.Quote(child)))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("prepare owned subproject: %v: %s", err, out)
+	}
+}
 
 func TestProjectSelectionKeepsOneVMAndExistingSessionsOffline(t *testing.T) {
 	s := testServer(t)

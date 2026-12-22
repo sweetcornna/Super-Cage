@@ -205,6 +205,11 @@ func startProjectTransport(cmd *exec.Cmd, path string) (*projectShare, error) {
 	return share, nil
 }
 
+func projectMountDirectory(quoted string) string {
+	// 父项目的 SSHFS 已把子目录映射给当前用户，宿主文件系统可能拒绝 chown。
+	return "if ! test -d " + quoted + " || ! test -O " + quoted + "; then sudo mkdir -p " + quoted + " && sudo chown \"$(id -u):$(id -g)\" " + quoted + "; fi"
+}
+
 // Called under the lifecycle lock. Each SFTP server is rooted in exactly the
 // directory the user opened; switching projects keeps existing mounts alive.
 func (s *Server) ensureProjectShare(path string) (returned error) {
@@ -252,7 +257,7 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 	quoted := shellescape.Quote(guestPath(path))
 	// Stale FUSE mounts can remain after a control-service restart. Only reconnect
 	// this explicitly authorized path, without changing other projects' mounts.
-	prepare := "if mountpoint -q " + quoted + "; then fusermount3 -uz " + quoted + "; fi; sudo mkdir -p " + quoted + " && sudo chown \"$(id -u):$(id -g)\" " + quoted
+	prepare := "if mountpoint -q " + quoted + "; then fusermount3 -uz " + quoted + "; fi; " + projectMountDirectory(quoted)
 	if git := projectGitScript(guestPath(path)); git != "" {
 		prepare += " && { (" + git + ") >/dev/null 2>&1 || true; }"
 	}

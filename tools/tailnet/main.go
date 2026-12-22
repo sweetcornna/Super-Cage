@@ -82,6 +82,7 @@ type node struct {
 	listener    net.Listener
 	connections map[net.Conn]bool
 	forwards    map[string]*tailnetForward
+	orca        *orcaListener
 }
 
 func dataDir() string {
@@ -160,6 +161,7 @@ func (n *node) startServer(s *tsnet.Server) error {
 	return nil
 }
 func (n *node) stop() {
+	n.closeOrca()
 	n.closeForwards()
 	if n.ssh != nil {
 		_ = n.ssh.Close()
@@ -192,6 +194,7 @@ func (n *node) snapshot(ctx context.Context) (state, error) {
 		return out, err
 	}
 	applyStatus(&out, status)
+	n.syncOrca(out.Backend == "Running")
 	if marker, err := os.ReadFile(filepath.Join(n.dir, "browser-return")); err == nil {
 		out.ReturnID = string(marker)
 	}

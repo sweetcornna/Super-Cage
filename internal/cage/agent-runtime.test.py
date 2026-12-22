@@ -1889,6 +1889,24 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(unregistered.returncode, 23, unregistered.stderr)
         self.assertEqual(unregistered.stdout, "run prompt\n")
 
+    def test_orca_stops_and_reports_when_the_embedded_tailnet_is_gone(self):
+        from unittest.mock import patch
+
+        rt = load_runtime(self.home)
+        control = self.home / ".config/cage-tailnet/control.json"
+        control.parent.mkdir(parents=True)
+        # The node was killed: its control file is still there, nothing listens.
+        control.write_text(json.dumps({"address": f"127.0.0.1:{free_port()}", "token": "a" * 64}))
+        rt.ORCA_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        record = {"port": 16768, "bind_mode": "tailscale", "bind_ip": "100.64.0.8", "backend_ip": "127.0.0.2"}
+        rt.ORCA_STATE_FILE.write_text(json.dumps(record))
+        with patch.object(rt.sys, "platform", "linux"):
+            self.assertEqual(rt._orca_tailnet(""), ("", 0))
+            status = rt.orca_status({"port": 16768, "bind_mode": "tailscale"})
+            self.assertEqual((status["running"], status["tailscale_ip"], status["embedded_tailnet"]), (False, "", True))
+            self.assertEqual(rt.orca_stop({"port": 16768}), {"running": False})
+        self.assertFalse(rt.ORCA_STATE_FILE.exists())
+
     def test_orca_server_atomic_install_lifecycle_pair_and_stale_lock_recovery(self):
         import hashlib
         import importlib.util

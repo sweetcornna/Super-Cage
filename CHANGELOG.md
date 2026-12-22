@@ -17,13 +17,20 @@
 - 侧栏只保留工作台、浏览器、账号管理和已启用的集成，其余入口收进可展开的「更多」；首页环境就绪后收成一行，不再重复项目列表与状态文字。
 - 设置分为五组。Orca Server、T3 Code、Magpie、Herdr 与原应用会话恢复合并到「设置 → 集成」，不常用的选项收进「高级设置」；Agent CLI 页不再重复列出已安装的程序。
 
+### 修复 (Fixed)
+
+- Linux 客机可以通过内置 Tailscale 连接电脑和手机上的 Orca。更新环境组件后，在「设置 → 集成 → Orca Server → 高级设置」选择「Tailscale 私有网络」并重新配对（[#77](https://github.com/sweetcornna/Super-Cage/pull/77)）。
+- Linux 客机自动分配 Orca 本机隧道端口时避开客机端口，不再与虚拟机的自动转发冲突；已有的配对和隧道地址保持不变，仍遇到端口占用时可在 Orca Server 的高级设置中指定另一个空闲端口。Windows 主机恢复 SSH 本地通道就绪检测（[#77](https://github.com/sweetcornna/Super-Cage/pull/77)）。
+- 在已共享的父项目下打开子项目时，不再修改当前用户已有目录的所有权，避免共享挂载失败（[#77](https://github.com/sweetcornna/Super-Cage/pull/77)）。
+
 ### 性能优化 (Performance)
 
 - 工作台首次加载的资源减少约 28%（gzip 后 364 KB 降至 262 KB），账号管理、初始化向导、集成设置和插画改为用到时再加载。
 
 ### 破坏性变更与升级注意 (Breaking / Upgrade Notes)
 
-- 从 0.1.40 升级无需更新客机组件，也无需迁移配置。
+- 客机组件：需要更新。升级后按提示点击「更新环境组件」，完成后才能通过内置 Tailscale 连接 Orca。
+- Orca Server 选择「Tailscale 私有网络」时，电脑也直接连接客机的私网地址，不再经过本机隧道。电脑和手机都要加入同一私网，并重新配对。
 - Claude Desktop、Claude Science、Tailscale、虚拟机、SSH、设备和本机终端移到侧栏「更多」；原「设置 → Orca Server」「设置 → T3 Code」和 Agent CLI 页中的 Magpie、Herdr 移到「设置 → 集成」。
 
 ## [0.1.40] - 2026-12-18

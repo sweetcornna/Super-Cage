@@ -282,8 +282,8 @@ export function useOrca(environment) {
     resetIdentity: () => update("reset-identity"),
     open: (options = {}) => open(options, (result, previous) => ({
       running: true,
-      tunnel_active: true,
-      tunnel_port: result.tunnel_port || previous.tunnel_port,
+      tunnel_active: result.tunnel_port > 0,
+      tunnel_port: result.tunnel_port ?? previous.tunnel_port,
       tunnel_endpoint: result.endpoint || previous.tunnel_endpoint,
       paired: Boolean(result.paired),
       paired_name: result.environment_name || previous.paired_name,
