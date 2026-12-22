@@ -430,20 +430,6 @@
 .settings-subpage .section-title + .setting-summary-row {
   margin-top: 0;
 }
-.settings-subpage .project-explanation {
-  margin: 8px 0 0;
-  padding: 16px 0;
-  border: 0;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: none;
-}
-.settings-page .settings-content.settings-subpage .project-explanation {
-  padding: 16px 0;
-  background: none;
-  border-radius: 0;
-}
 .settings-subpage .environment-storage > label {
   margin-top: 20px;
 }

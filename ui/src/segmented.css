@@ -1,0 +1,26 @@
+/* A few exclusive choices side by side. The class is doubled to stand above the
+   button rules of the settings page and the dialogs. */
+.segmented.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--r-md);
+  background: var(--soft);
+}
+
+.segmented.segmented.segmented button {
+  min-height: calc(var(--h-control) - 6px);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-secondary);
+}
+
+.segmented.segmented.segmented button.selected {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 10%, transparent);
+}

@@ -94,6 +94,9 @@ async function checkLocalCountdown() {
   await page.clock.install({ time: new Date(+frozen - 60_000) });
   await page.reload();
   await page.getByRole("tab", { name: "终端 4 · 工作", exact: true }).waitFor();
+  // The page's code arrives on its first opening, before the clock stops.
+  await openAccounts();
+  await page.getByRole("button", { name: "工作台", exact: true }).click();
   await page.clock.pauseAt(frozen);
   const seconds = +frozen / 1000;
   profiles[0].quota = { observed_at: seconds, five_hour: { used_percentage: 28, observed_at: seconds - 900, resets_at: seconds + 5 },

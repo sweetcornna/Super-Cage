@@ -42,22 +42,18 @@ try {
   }
   await page.reload();
   await page.getByRole("button", { name: "启动 Super Cage 环境", exact: true }).click();
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "T3 Code", exact: true }).click();
+  await openCard("T3 Code 可选集成");
 
   // T3 Code and Magpie: one request each for their settings page.
   await page.getByRole("button", { name: "T3 Code 官方设置", exact: true }).click();
   await expectOpen("t3code");
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "Agent CLI", exact: true }).click();
+  await openCard("Magpie 模型路由与本地网关");
   await page.getByRole("button", { name: "Magpie 官方设置", exact: true }).click();
   await expectOpen("magpie");
 
   // Herdr: no settings page of its own, no theme; its version, state and
   // terminals; the old TUI's line.
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "Agent CLI", exact: true }).click();
-  const card = page.getByRole("region", { name: "Herdr 持久终端", exact: true });
+  const card = await openCard("Herdr 持久终端");
   await card.scrollIntoViewIfNeeded();
   assert.equal(await page.getByRole("button", { name: "Herdr 官方设置", exact: true }).count(), 0);
   assert.equal(await card.getByRole("combobox").count(), 0, "the Herdr card still offers a theme");
@@ -71,7 +67,8 @@ try {
   legacy = { installed: true, server_running: false, panes: 0, busy: false };
   const nav = page.getByRole("navigation", { name: "设置分组" });
   await nav.getByRole("button", { name: "通用", exact: true }).click();
-  await nav.getByRole("button", { name: "Agent CLI", exact: true }).click();
+  await nav.getByRole("button", { name: "集成", exact: true }).click();
+  await card.locator(".integration-summary").click();
   await card.getByText("旧版 Herdr 还留在环境里", { exact: true }).waitFor();
   await removeLegacy.click();
   await page.getByRole("dialog").getByRole("button", { name: "卸载旧版", exact: true }).click();
@@ -79,6 +76,14 @@ try {
   assert.deepEqual(legacyRemovals, [{}]);
   assert.deepEqual(errors, []);
 
+  // Settings > 集成, with this tool's card opened.
+  async function openCard(name) {
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "集成", exact: true }).click();
+    const card = page.getByRole("region", { name, exact: true });
+    await card.locator(".integration-summary").click();
+    return card;
+  }
   async function expectOpen(name) {
     await waitFor(() => opens.some((open) => open.name === name), name + " was not opened");
     const open = opens.find((entry) => entry.name === name);

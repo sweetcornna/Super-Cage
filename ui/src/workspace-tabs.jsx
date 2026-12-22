@@ -131,7 +131,7 @@ export function WorkspaceTabs({
   const scrolls = minTab > 0 && tabs.length * (minTab + gap) - gap > width;
   const tabIcon = (tab, size) => {
     const spec = tab.agent_id && agentsById?.get?.(tab.agent_id)?.spec;
-    return <TabIcon kind={tab.isT3Code ? "t3code" : tab.isMagpie ? "magpie" : tab.kind} favicon={tab.favicon} size={size}
+    return <TabIcon kind={tab.webTool || tab.kind} favicon={tab.favicon} size={size}
       agentId={tab.agent_id || (tab.terminalKind === "herdr" || tab.herdr_imported ? "herdr" : tab.terminalKind === "magpie-tui" ? "magpie" : "")}
       glyph={tab.agentGlyph || spec?.glyph} accentColor={tab.agentAccentColor || spec?.accent_color}
       agent={["claude", "claude-login", "codex", "codex-login", "agent", "agent-login"].includes(tab.terminalKind) || Boolean(tab.cli_session_id || tab.claude_account_id || tab.agent_id)}

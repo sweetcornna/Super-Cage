@@ -1,6 +1,6 @@
 import { ArchivedSessions } from "./cli-sessions";
 import { MonitorSmartphone } from "lucide-react";
-import { PasswordVaultSettings } from "./password-vault";
+import { PasswordVaultSettings } from "./password-vault-settings";
 import { KeyRound } from "lucide-react";
 import { InlineSelect } from "./inline-select";
 import { clientKeyboard, getClientContext, isCloudWorkbench, isRemoteClient, saveClientKeyboard } from "./client-context.mjs";
@@ -9,7 +9,6 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "rea
 import {
   Globe2,
   Clock3,
-  FolderOpen,
   Check,
   LoaderCircle,
   RotateCcw,
@@ -21,6 +20,7 @@ import {
   Info,
   SquareTerminal,
   Blocks,
+  Plug,
   Bot,
 } from "lucide-react";
 import { api } from "./api";
@@ -28,9 +28,6 @@ import "./settings.css";
 import { SafetyMessage } from "./safety-message";
 import { AppearanceSettings } from "./appearance-settings";
 import { AgentSettings } from "./agent-settings";
-import { AgentIcon } from "./agent-icon";
-import { OrcaSettingsCard } from "./orca-panel";
-import { T3CodeSettingsCard } from "./t3code-panel";
 import { ProxySettings } from "./proxy-settings";
 import { ExitPolicyFields } from "./exit-policy";
 import { canonicalExitPolicy } from "./safety-state.mjs";
@@ -41,7 +38,7 @@ import { ResourceSettings } from "./resources";
 import { DiagnosticSettings } from "./diagnostics.jsx";
 import { MacOSLogin } from "./macos-login";
 import { ScreenSharingChecks } from "./macos-screen-sharing";
-import { AccountSettings } from "./account";
+import { AccountSettings } from "./account-settings";
 import { AboutSettings } from "./about-settings";
 import { EmptyState } from "./drawings";
 import { useOtherClientsRow } from "./other-clients-row";
@@ -55,25 +52,18 @@ const DevicesPage = lazy(() => import("./devices-page.jsx"));
 // 其他客户端: its code loads when the section opens; the row itself only exists
 // when something can be added (other-clients-row.js).
 const OtherClientsSection = lazy(() => import("./other-clients-section.jsx"));
-const ExternalSessionRestore = lazy(() => import("./external_session_restore.jsx"));
-const sections = [
-  ["account", "账户", UserRound],
-  ["vault", "密码保险箱", KeyRound],
-  ["archived-sessions", "已归档会话", Archive],
-  ["keyboard", "通用", Settings],
-  ["agents", "Agent CLI", Bot],
-  ["orca", "Orca Server"],
-  ["external-session-restore", "原应用会话恢复", RotateCcw],
-  ["t3code", "T3 Code"],
-  ["appearance", "外观", Palette],
-  ["devices", "设备", MonitorSmartphone],
-  ["local-terminal", "本机终端", SquareTerminal],
-  ["network", "网络与代理", Globe2],
-  ["region", "时区与语言", Clock3],
-  ["project", "环境与恢复", RotateCcw],
-  ["other-clients", "其他客户端", Blocks],
-  ["about", "关于", Info],
+const IntegrationsSettings = lazy(() => import("./integrations-settings.jsx").then((module) => ({ default: module.IntegrationsSettings })));
+// Groups, set apart by hairlines: the app and its user, the environment, the
+// tools in it, what connects to it.
+const groups = [
+  [["keyboard", "通用", Settings], ["appearance", "外观", Palette], ["account", "账户", UserRound], ["vault", "密码保险箱", KeyRound]],
+  [["network", "网络与代理", Globe2], ["region", "时区与语言", Clock3], ["project", "环境与恢复", RotateCcw]],
+  [["agents", "Agent CLI", Bot], ["integrations", "集成", Blocks], ["archived-sessions", "已归档会话", Archive]],
+  [["devices", "设备", MonitorSmartphone], ["local-terminal", "本机终端", SquareTerminal], ["other-clients", "其他客户端", Plug]],
+  [["about", "关于", Info]],
 ];
+// openSettings("orca") opens 集成 with that card unfolded.
+const integrationIDs = ["orca", "t3code", "magpie", "herdr"];
 export function SettingsPanel({
   current,
   status,
@@ -110,13 +100,11 @@ export function SettingsPanel({
   // 本机终端: choosing the application belongs to the desktop app, the ssh
   // entry to a window on the environment's own computer.
   const showOtherClients = useOtherClientsRow();
-  const shownSections = sections.filter(([id]) =>
+  const shown = ([id]) =>
     (id !== "local-terminal" || vmContext.desktop_gateway || localEntryAvailable) &&
-    (id !== "other-clients" || showOtherClients) &&
-    (id !== "orca" || orca) && (id !== "t3code" || t3code),
-  );
+    (id !== "other-clients" || showOtherClients);
   const [draft, setDraft] = useState({ ...current }),
-    [section, setSection] = useState(initialSection),
+    [section, setSection] = useState(integrationIDs.includes(initialSection) ? "integrations" : initialSection),
     [probe, setProbe] = useState(null),
     [probing, setProbing] = useState(false),
     [probeFailed, setProbeFailed] = useState(false),
@@ -176,6 +164,14 @@ export function SettingsPanel({
     onClose();
     return true;
   };
+  const closeThen = (open) => async () => { if (await close()) return open(); };
+  // A page opened in the workbench closes the settings; one in its own window leaves them.
+  const openInWorkbench = (open) => async (mode, page) => {
+    if (!(await confirmDiscard())) return;
+    const opened = await open(mode, page);
+    if (opened?.mode === "workbench") onClose();
+    return opened;
+  };
   const changeSection = async (id) => {
     if (id === section) return;
     if (accountDirty && !(await onConfirm({ title: "放弃尚未保存的修改？", body: "已保存的资料和密码保持不变。", confirm: "放弃修改" }))) return;
@@ -186,13 +182,8 @@ export function SettingsPanel({
     setSection(id);
   };
   useEffect(() => {
-    if (section === "orca") void orca?.refresh();
-    if (section === "t3code") void t3code?.refresh();
-    if (section === "agents") {
-      void agents?.refresh();
-      void magpie?.refresh();
-      void herdr?.refresh();
-    }
+    if (section === "agents" || section === "integrations") void agents?.refresh();
+    if (section === "integrations") for (const store of [orca, t3code, magpie, herdr]) void store?.refresh();
   }, [section, orca?.refresh, t3code?.refresh, agents?.refresh, magpie?.refresh, herdr?.refresh]);
   useEffect(() => {
     if (jobId && status.job?.id === jobId && !status.job.running) {
@@ -302,17 +293,17 @@ export function SettingsPanel({
         <h2>设置</h2>
         {vmName && <p className="settings-scope" title={vmName}>虚拟机 · {vmName}</p>}
         <nav aria-label="设置分组">
-          {shownSections.map(([id, label, Icon]) => (
+          {groups.map((group) => <div key={group[0][0]} className="settings-nav-group">{group.filter(shown).map(([id, label, Icon]) => (
             <button
               key={id}
               className={section === id ? "selected" : ""}
               aria-current={section === id ? "page" : undefined}
               onClick={() => void changeSection(id)}
             >
-              {Icon ? <Icon size={17} /> : <AgentIcon agentId={id} size={17} decorative />}
+              <Icon size={17} />
               {label}
             </button>
-          ))}
+          ))}</div>)}
         </nav>
       </aside>
       <div className="settings-main">
@@ -321,53 +312,25 @@ export function SettingsPanel({
           {section === "agents" && agents && (
             <AgentSettings
               store={agents}
-              magpie={magpie}
-              herdr={herdr}
               status={status}
               onConfirm={onConfirm}
               onDirty={setClientConfigDirty}
-              onOpenT3CodeSettings={t3code ? () => changeSection("t3code") : undefined}
-              onOpenOrcaSettings={orca ? () => changeSection("orca") : undefined}
               onOpenAccounts={async (id) => {
                 if (await close()) onOpenAgentAccounts?.(id);
               }}
               onLaunchAgent={async (id) => {
                 if (await close()) onLaunchAgent?.(id);
               }}
-              onOpenMagpie={async (forceMode, page) => {
-                if (!(await confirmDiscard())) return;
-                const opened = await onOpenMagpie?.(forceMode, page);
-                if (opened?.mode === "workbench") onClose();
-                return opened;
-              }}
-              onOpenMagpieTUI={async () => {
-                if (await close()) return await onOpenMagpieTUI?.();
-              }}
-              onOpenHerdr={async () => {
-                if (await close()) return await onOpenHerdr?.();
-              }}
               onSavedClaudeCommand={onSaved}
             />
           )}
-          {section === "orca" && orca && <OrcaSettingsCard
-            store={orca} agentsStore={agents} status={status}
-            onConfirm={onConfirm} onOpenOrca={onOpenOrca} onShowPairModal={onShowOrcaPair} onDirty={setClientConfigDirty}
-            onOpenAgentSettings={() => changeSection("agents")}
-          />}
-          {section === "external-session-restore" && <Suspense fallback={<p className="field-help">正在加载原应用会话…</p>}>
-            <ExternalSessionRestore workspace={current.workspace} />
+          {section === "integrations" && <Suspense fallback={<p className="field-help">正在加载…</p>}>
+            <IntegrationsSettings focus={integrationIDs.includes(initialSection) ? initialSection : ""} agents={agents} workspace={current.workspace}
+              t3code={t3code} magpie={magpie} herdr={herdr} orca={orca} status={status} onConfirm={onConfirm} onDirty={setClientConfigDirty}
+              onOpenT3Code={openInWorkbench(onOpenT3Code)} onOpenMagpie={openInWorkbench(onOpenMagpie)}
+              onOpenMagpieTUI={closeThen(onOpenMagpieTUI)} onOpenHerdr={closeThen(onOpenHerdr)}
+              onOpenOrca={onOpenOrca} onShowOrcaPair={onShowOrcaPair} />
           </Suspense>}
-          {section === "t3code" && t3code && <T3CodeSettingsCard
-            store={t3code} agentsStore={agents} status={status}
-            onConfirm={onConfirm} onDirty={setClientConfigDirty}
-            onOpenAgentSettings={() => changeSection("agents")}
-            onOpenT3Code={async (forceMode, page) => {
-              if (!(await confirmDiscard())) return;
-              const opened = await onOpenT3Code?.(forceMode, page);
-              if (opened?.mode === "workbench") onClose();
-              return opened;
-            }}
-          />}
           {section === "about" && <AboutSettings />}
           {section === "local-terminal" && (vmContext.desktop_gateway || localEntryAvailable) && <Suspense fallback={<p className="field-help">正在加载…</p>}>
             <LocalTerminalPage opener={Boolean(vmContext.desktop_gateway)} entry={localEntryAvailable} onDirty={setLocalTerminalDirty} onConfirm={onConfirm} environmentReady={status.ready} />
@@ -387,7 +350,6 @@ export function SettingsPanel({
           <fieldset className="settings-fields" disabled={busy && !(section === "project" && status.storage_recovery?.required)}>
             {section === "network" && (
               <>
-                {vmName && <p className="field-help">以下网络与代理设置只属于虚拟机「{vmName}」：订阅来源、节点、代理链路、代理端口、加密 DNS 和 IP 变化规则都由这台虚拟机单独保存，修改不会影响其他虚拟机。</p>}
                 <ProxySettings
                   onDirty={setProxyDirty}
                   status={status}
@@ -619,7 +581,6 @@ export function SettingsPanel({
               <>
                 <div className="section-title">
                   <h3>通用</h3>
-                  <p>管理工作台的按键习惯与日常操作。</p>
                 </div>
                 <label>
                   时间显示格式
@@ -632,9 +593,6 @@ export function SettingsPanel({
                     <option value="12">12 小时制（AM/PM）</option>
                   </InlineSelect>
                 </label>
-                <p className="field-help">
-                  默认使用 24 小时制。保存后更新工作台底部时钟，无需重启环境；12 小时制使用 AM/PM 区分上午和下午。
-                </p>
                 <label>
                   Claude 终端启动命令
                   <input
@@ -647,8 +605,7 @@ export function SettingsPanel({
                   />
                 </label>
                 <p className="field-help">
-                  选择“Claude 终端”后，在所选项目中运行此命令，例如 claude --continue。
-                  留空使用 claude；保存后仅影响新建的 Claude 终端，退出 Claude 后可继续使用 shell。
+                  例如 claude --continue，对新建的 Claude 终端生效。
                 </p>
                 <label>
                   Codex 终端启动命令
@@ -662,18 +619,8 @@ export function SettingsPanel({
                   />
                 </label>
                 <p className="field-help">
-                  选择“Codex 终端”后，在所选项目中运行此命令，例如 codex resume --last。
-                  留空使用 codex；新终端使用自动分配的 Codex 账号，退出 Codex 后可继续使用 shell。仅 Linux 环境提供 Codex 终端。
+                  例如 codex resume --last，对新建的 Codex 终端生效。仅 Linux 环境提供。
                 </p>
-                {agents && (
-                  <div className="inline-info">
-                    <Bot size={16} />
-                    <span>需要安装 Antigravity CLI、OpenCode、Copilot、Qwen Code，或启用 T3 Code、Magpie、Herdr 与 Orca Server？</span>
-                    <button type="button" className="text-button" onClick={() => setSection("agents")}>
-                      管理 Agent CLI
-                    </button>
-                  </div>
-                )}
                 {typeof current.balanced_display === "boolean" && <label className="toggle-row">
                   <span>
                     <strong>优先流畅</strong>
@@ -685,7 +632,7 @@ export function SettingsPanel({
                 {typeof current.project_file_cache === "boolean" && linuxGuest && <label className="toggle-row">
                   <span>
                     <strong>项目文件缓存</strong>
-                    <small>减少读取项目文件时与本机的往返。本机上新建或改动的文件最多 20 秒后在环境中可见，在项目栏点“刷新项目文件”立即可见。下次启动环境时生效。</small>
+                    <small>读取项目文件更快，本机的改动最多 20 秒后在环境中可见，点“刷新项目文件”立即可见。下次启动环境时生效。</small>
                   </span>
                   <input type="checkbox" role="switch" checked={draft.project_file_cache}
                     onChange={(event) => update("project_file_cache", event.target.checked)} />
@@ -693,7 +640,7 @@ export function SettingsPanel({
                 <label className="toggle-row">
                   <span>
                     <strong>允许未支持格式原样传递</strong>
-                    <small>支持的格式始终自动清理。开启后，无法安全清理的照片和音视频可通过上传和文件剪贴板原样传递，可能保留 GPS 定位、时区和地区元数据。保存后对新的传递生效；共享项目目录始终按原文件读写。</small>
+                    <small>开启后，无法清理的照片和音视频会原样传入，可能带有 GPS 定位、时区和地区信息。共享项目目录里的文件始终不清理。</small>
                   </span>
                   <input type="checkbox" role="switch" checked={Boolean(draft.transfer_allow_unclean)}
                     onChange={(event) => update("transfer_allow_unclean", event.target.checked)} />
@@ -704,7 +651,7 @@ export function SettingsPanel({
                     [
                       "mac",
                       "Mac 快捷键",
-                      "使用 ⌘ 操作网页和编辑器。Linux、Windows 客机使用对应的 Ctrl 快捷键，macOS 客机保留 Command。",
+                      "用 ⌘ 操作网页和编辑器，在 Linux、Windows 客机中自动换成 Ctrl。",
                     ],
                     [
                       "native",
@@ -773,19 +720,8 @@ export function SettingsPanel({
                 <p className="field-help">
                   {isCloudWorkbench() ? "点击侧栏“项目”标题旁的加号，可浏览并选择云端文件夹。" : "点击侧栏“项目”标题旁的加号，可选择其他本地文件夹。"}
                 </p>
-                <div className="project-explanation">
-                  <FolderOpen size={22} />
-                  <div>
-                    <strong>所有项目共用一个 Super Cage 环境</strong>
-                    <p>
-                      明确打开的项目文件夹会共享到同一个环境。主机的 Claude
-                      登录、SSH 密钥和个人配置不会自动导入。浏览器下载统一保存到
-                      独立的下载暂存目录，可从下载面板查看或另存为。
-                    </p>
-                  </div>
-                </div>
-                <p className="footnote">
-                  切换项目只改变新终端和文件编辑器的起始位置；已有终端、网页和登录态会保留。
+                <p className="field-help">
+                  所有项目共用这个环境，只共享你打开的文件夹；主机的 Claude 登录、SSH 密钥和个人配置不会自动导入。
                 </p>
                 {!status.storage_recovery?.required && <EnvironmentVersions status={status} onConfirm={onConfirm} />}
                 {!status.storage_recovery?.required && <EnvironmentCache status={status} onConfirm={onConfirm} />}

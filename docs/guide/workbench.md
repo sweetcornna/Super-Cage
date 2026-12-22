@@ -93,7 +93,7 @@ macOS 用 `⌘1–9` 切换当前网页或当前目录的终端；Windows/Linux 
 
 ## 用 Herdr 保持终端运行（可选）
 
-在“设置 → Agent CLI → Herdr 持久终端”启用并一键安装后，终端运行在环境里的 Herdr（herdr-core）中。Super Cage 从 Herdr 官方发布渠道 `releases.herdr.dev` 下载 herdr-core，核对发布清单里的 SHA-256 后才安装；环境里已有可用的 herdr-core 时直接沿用，点“检查更新”才会换成新版。
+在“设置 → 集成 → Herdr”启用并安装后，终端运行在环境里的 Herdr（herdr-core）中。Super Cage 从 Herdr 官方发布渠道 `releases.herdr.dev` 下载 herdr-core，核对发布清单里的 SHA-256 后才安装；环境里已有可用的 herdr-core 时直接沿用，点“检查更新”才会换成新版。
 
 - 打开“新建终端都放进 Herdr”后，普通终端、Claude、Codex 和各 Agent CLI 终端都在 Herdr 里运行，账号登录终端仍然直连。程序拿到的环境变量与直连时相同，复制粘贴也一样。
 - 断线、刷新或关掉窗口，程序继续运行；回到标签就接上，并带回最近的输出。只有关闭标签才会结束 Herdr 里的终端。

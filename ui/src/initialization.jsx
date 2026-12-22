@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, LoaderCircle, ShieldCheck } from "lucide-react";
 import { api, native, nativeAvailable } from "./api";
-import { getClientContext, isCloudWorkbench } from "./client-context.mjs";
+import { getClientContext } from "./client-context.mjs";
 import { VirtualMachines } from "./virtual-machines";
 import { MacOSAccountGate, useAccount } from "./account";
-import { GuestSystemPicker, HostCloneSummary, validGuestChoice } from "./guest-system-picker";
+import { GuestSystemPicker, HostCloneSummary } from "./guest-system-picker";
+import { validGuestChoice } from "./guest-choice.mjs";
 import { InitializationStorage } from "./initialization-storage";
 import { GuestProfileOptions, guestOptionsForSystem } from "./guest-profile";
 import { ProxySettings } from "./proxy-settings";
@@ -19,38 +20,14 @@ import { SafetyMessage } from "./safety-message";
 import { bindDetectedMacOSExit } from "./safety";
 import { needsProxySetup, networkState } from "./safety-state.mjs";
 import { useSSHNavigation } from "./remote-hosts";
-import { BrandMark } from "./brand";
-import "./initialization.css";
+import { InitializationFrame } from "./initialization-gate";
 
 const steps = [["system", "系统与存储"], ["proxy", "网络代理"], ["install", "安装与检查"]];
 
-function InitializationFrame({ children }) {
-  return <main className="initialization"><header className="initialization-brand"><BrandMark size={28} /><strong>Super Cage</strong><span>首次设置</span></header>{children}</main>;
-}
-
-export function InitializationGate({ children }) {
+export default function InitializationSetup({ firstMacSetup = false, ...props }) {
   const { account } = useAccount();
-  const [state, setState] = useState(null);
-  const [error, setError] = useState("");
-  const [attempt, retry] = useState(0);
-  const remote = isCloudWorkbench();
-  useEffect(() => {
-    if (remote) return;
-    let live = true;
-    setError("");
-    (async () => {
-      const next = await api("/environment/initialization");
-      if (next.required && !next.tracked && !next.started && !account?.initial_mac_setup) await api("/environment/initialization", { action: "begin" });
-      if (live) setState(next);
-    })().catch(error => { if (live) setError(error.message); });
-    return () => { live = false; };
-  }, [remote, attempt, account?.initial_mac_setup]);
-  if (remote) return children;
-  if (account?.initial_mac_setup) return <MacOSAccountGate><MacOSFirstSetup /></MacOSAccountGate>;
-  if (error) return <InitializationFrame><section className="initialization-content"><h1>继续准备 Super Cage</h1><p role="alert"><SafetyMessage message={error} /></p><button className="primary" onClick={() => retry(value => value + 1)}>重新连接</button><DiagnosticSettings /></section></InitializationFrame>;
-  if (!state) return <InitializationFrame><section className="initialization-content"><h1>正在读取环境状态</h1><p role="status"><LoaderCircle size={18} className="spin" />正在检查已有配置和安装进度…</p></section></InitializationFrame>;
-  if (!state.required) return children;
-  const setup = <Initialization initial={state} onComplete={() => setState({ required: false })} />;
+  if (firstMacSetup) return <MacOSAccountGate><MacOSFirstSetup /></MacOSAccountGate>;
+  const setup = <Initialization {...props} />;
   return account?.local_vm ? setup : <MacOSAccountGate>{setup}</MacOSAccountGate>;
 }
 

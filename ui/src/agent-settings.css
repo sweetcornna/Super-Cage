@@ -151,11 +151,6 @@
   color: var(--success);
 }
 
-.agent-pill--warn {
-  background: color-mix(in srgb, var(--danger) 12%, var(--paper));
-  color: var(--danger);
-}
-
 .agent-card-desc {
   margin: 4px 0 0;
   color: var(--muted);
@@ -344,8 +339,6 @@
   border-top: 1px solid var(--line);
 }
 
-/* Match settings.css label specificity inside Agent CLI settings. */
-.settings-page .settings-content .agent-settings-panel label:not(.check-line):not(.choice):not(.toggle-row),
 .settings-page .settings-content .agent-config-panel label:not(.check-line):not(.choice):not(.toggle-row),
 .settings-page .settings-content .agent-custom-form label:not(.check-line):not(.choice):not(.toggle-row) {
   margin-bottom: 10px;

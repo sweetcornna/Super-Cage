@@ -587,7 +587,7 @@ func (s *Server) ensureManagedMagpieRunning(ctx context.Context, restart bool, w
 		return cfg, magpieGuestStatus{}, err
 	}
 	if !cfg.Enabled {
-		return cfg, magpieGuestStatus{}, errors.New("请先在「设置 → Agent CLI」中启用 Magpie 接入后再启动服务")
+		return cfg, magpieGuestStatus{}, errors.New("请先在「设置 → 集成」中启用 Magpie 接入后再启动服务")
 	}
 	if cfg.Mode != "managed" {
 		return cfg, magpieGuestStatus{Running: cfg.ExternalURL != ""}, nil
@@ -814,7 +814,7 @@ func (s *Server) magpieOpenHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !cfg.Enabled {
-		http.Error(w, "请先在「设置 → Agent CLI」中启用 Magpie 接入", http.StatusConflict)
+		http.Error(w, "请先在「设置 → 集成」中启用 Magpie 接入", http.StatusConflict)
 		return
 	}
 	mode := cfg.OpenMode
@@ -935,7 +935,7 @@ func buildMagpieTUIScript(workspace string, macos bool) string {
 		cdTarget = shellescape.Quote(cleanWorkspace)
 	}
 	body := `export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.cargo/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; ` +
-		`if command -v magpie >/dev/null 2>&1; then magpie tui; else echo "未找到 magpie 命令，请先在「设置 → Agent CLI」中安装 Magpie。" >&2; fi; ` +
+		`if command -v magpie >/dev/null 2>&1; then magpie tui; else echo "未找到 magpie 命令，请先在「设置 → 集成」中安装 Magpie。" >&2; fi; ` +
 		fallbackExec
 	return "cd -- " + cdTarget +
 		" && exec env TERM=xterm-256color COLORTERM=truecolor CAGE_WORKBENCH=1 " +

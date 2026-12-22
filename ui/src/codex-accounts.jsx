@@ -1,56 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Check, Pencil, Plus, RefreshCw, TerminalSquare, Trash2 } from "lucide-react";
 import { EmptyState } from "./drawings";
 import { ProviderMark } from "./provider-mark";
-import { api } from "./api";
 import { InlineSelect } from "./inline-select";
 import { LaunchAccountPolicy, launchModeLabel } from "./launch-account-policy";
 import { QuotaClock, QuotaWindow, UsageNote, useUsageCheck } from "./claude-accounts";
 import { codexAccountName, codexActiveCounts, codexQuotaView, codexWindowLabel } from "./codex-accounts-state.mjs";
 import { useWindowVisibility } from "./window-visibility";
 import "./claude-accounts.css";
-
-// Ordinary reads never start an upstream usage query. enabled is false where
-// Codex is absent (codexSurfaces): nothing is read then.
-export function useCodexAccounts(enabled = true) {
-  const [registry, setRegistry] = useState(null);
-  const [error, setError] = useState("");
-  const generation = useRef(0);
-  const pendingMutation = useRef(0);
-  const polling = useRef(false);
-  const load = useCallback(async (change, visiblePanel = false) => {
-    if (!change && (pendingMutation.current || (visiblePanel && polling.current))) return;
-    const request = ++generation.current;
-    if (change) pendingMutation.current++;
-    else if (visiblePanel) polling.current = true;
-    try {
-      const value = await api(visiblePanel ? "/codex-accounts?panel=visible" : "/codex-accounts", change);
-      if (!Array.isArray(value?.accounts)) throw new Error("无法读取 Codex 账号列表");
-      if (generation.current === request) {
-        setRegistry(value);
-        setError("");
-      }
-      return value.accounts;
-    } catch (e) {
-      if (generation.current === request) setError(e.message);
-      if (change) throw e;
-    } finally {
-      if (change) pendingMutation.current--;
-      else if (visiblePanel) polling.current = false;
-    }
-  }, []);
-  useEffect(() => {
-    if (!enabled) return;
-    load();
-    return () => { generation.current++; };
-  }, [load, enabled]);
-  return { accounts: registry?.accounts ?? null, detected: registry?.detected,
-    detectionStatus: registry?.detection_status, detectionError: registry?.detection_error,
-    usageRunning: registry?.usage_panel_running, usageUnavailable: registry?.usage_unavailable_reason,
-    guestSupported: registry?.guest_supported !== false, loginPending: Boolean(registry?.login_pending),
-    scheduling: registry?.scheduling || {mode:"balanced",switch_policy:"ask"}, schedulingAPI: registry?.scheduling_api || 0,
-    loginNotice: registry?.login_notice, error, load };
-}
 
 const statusLabels = {
   pending: "等待登录", ready: "已登录", signed_out: "需要登录",

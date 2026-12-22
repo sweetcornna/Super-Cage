@@ -1,17 +1,15 @@
-import { shortcut, primaryModifier } from "./platform.mjs";
+import { primaryModifier } from "./platform.mjs";
 import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
-  Clock3,
   LoaderCircle,
   MapPin,
   MoreHorizontal,
   Power,
   RefreshCw,
   RotateCcw,
-  X,
 } from "lucide-react";
 import { api, normalizeURL, native, nativeAvailable } from "./api";
-import { clientKeyboard, clientStorageKey, getClientContext, isCloudWorkbench, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
+import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { Modal } from "./modal";
 import {
@@ -20,7 +18,7 @@ import {
 import { keepSame, terminalListDue } from "./poll-state.mjs";
 import { readTerminalFocus, terminalFocusAction, terminalFocusFor, writeTerminalFocus } from "./terminal-focus.mjs";
 import { usePasswordVault } from "./password-vault";
-import { validGuestChoice } from "./guest-system-picker";
+import { validGuestChoice } from "./guest-choice.mjs";
 import { AppearanceProvider } from "./appearance";
 import { WorkspaceSidebar } from "./workspace-sidebar";
 import { sidebarDrawer, useSidebarDrawer } from "./sidebar-drawer.mjs";
@@ -29,15 +27,12 @@ import { archiveCopy, codexMenuLabel, codexSessionAccountLabel, codexSessionActi
 import { CodexOpening, CodexTerminalActions, CodexTerminalDetail, codexOutputArrived } from "./codex-terminal-header";
 import { NetworkStatusButton } from "./network-explanation";
 import { TerminalMenu } from "./terminal-menu";
-import { InitializationGate } from "./initialization";
-import { useClaudeAccounts } from "./claude-accounts";
-import { useCodexAccounts } from "./codex-accounts";
+import { InitializationGate } from "./initialization-gate";
+import { useAccountRegistry } from "./use-account-registry";
 import { codexSurfaces, codexTerminalDetail, codexTerminalLabel } from "./codex-accounts-state.mjs";
-import { AccountsHub } from "./accounts-hub";
 import { useAgents, useHerdr, useMagpie, useOrca, useT3Code } from "./use-agents";
-import { T3CodeHeader, isT3CodeDirectAvailable, isT3CodeTab } from "./t3code-panel";
-import { MagpieHeader, isMagpieDirectAvailable, isMagpieTab } from "./magpie-panel";
-import { OrcaPairModal } from "./orca-panel";
+import { directAvailable, isMagpieTab, isT3CodeTab } from "./integration-state.mjs";
+import { IntegrationHeader } from "./integration-header";
 import { AccountProvider, AccountGate, useAccount } from "./account";
 import { BrowserHeader, BrowserTabRail, TerminalHeader, ExpandSidebar, ExpandPane } from "./pane-headers";
 import { loginReturnTerminal } from "./login-terminals.mjs";
@@ -97,6 +92,8 @@ const BrowserSettingsPage = lazyNamed(loader(() => import("./browser-settings"))
 const ProjectDialog = lazyNamed(loader(() => import("./project-dialog")), "ProjectDialog");
 const SafetyPanel = lazyNamed(loader(() => import("./safety")), "SafetyPanel");
 const ClaudeSciencePanel = lazyNamed(loader(() => import("./claude-science")), "ClaudeSciencePanel");
+const AccountsHub = lazyNamed(loader(() => import("./accounts-hub")), "AccountsHub");
+const OrcaPairModal = lazyNamed(loader(() => import("./orca-pair")), "OrcaPairModal");
 const CodexSessionPane = lazyNamed(loader(() => import("./codex-session-pane")), "CodexSessionPane");
 // Fetch the terminal and display code while the workbench is idle, so opening
 // one does not wait for it.
@@ -123,7 +120,7 @@ function App() {
     window.addEventListener("cage-client-preferences", refresh);
     return () => window.removeEventListener("cage-client-preferences", refresh);
   }, []);
-  const claudeProfiles = useClaudeAccounts();
+  const claudeProfiles = useAccountRegistry("claude");
   const [agentAccountsRevision, setAgentAccountsRevision] = useState(0);
   const [managementPage, setManagementPage] = useState(() => {
     try { if (Date.now() - Number(sessionStorage.getItem("cage-science-frame-reload") || 0) < 120000) return "claude-science"; } catch { /* No frame reload to restore. */ }
@@ -204,7 +201,7 @@ function App() {
   const system = status?.guest_system || account?.guest_system;
   // Codex surfaces follow presence (choice C); unknown shows them as before.
   const codexUI = codexSurfaces(status, system, getClientContext());
-  const codexProfiles = useCodexAccounts(codexUI.accounts);
+  const codexProfiles = useAccountRegistry("codex", codexUI.accounts);
   const macGuest = system === "macos";
   const nativeGuestLabel = {macos: "macOS", "windows-11": "Windows", "windows-remote": "Windows 云端"}[system];
   const { active } = layout;
@@ -296,51 +293,23 @@ function App() {
     setAgentAccountsRevision((n) => n + 1);
   }, [magpie.data, magpie.enabled, codexUI.accounts, claudeProfiles.load, codexProfiles.load, t3code.refresh, orca.refresh]);
   const [orcaPairOpen, setOrcaPairOpen] = useState(false);
-  const [t3codeShowBrowserBar, setT3codeShowBrowserBar] = useState(false);
-  const [magpieShowBrowserBar, setMagpieShowBrowserBar] = useState(false);
+  // T3 Code and Magpie pages show a slim header until the browser bar is asked for.
+  const webTools = { t3code: { name: "T3 Code", store: t3code }, magpie: { name: "Magpie", store: magpie } };
+  const webToolOf = (tab) => isT3CodeTab(tab, t3code) ? "t3code" : isMagpieTab(tab, magpie) ? "magpie" : "";
+  const [fullBar, setFullBar] = useState({});
+  const slimHeader = (tab) => { const id = webToolOf(tab); return id && webTools[id].store.focus_chrome && !fullBar[id] ? id : ""; };
   const browserHeaderRefs = useRef(new Map());
-  const t3codeFocusFrame = useRef(0);
-  const magpieFocusFrame = useRef(0);
-  useEffect(() => () => {
-    cancelAnimationFrame(t3codeFocusFrame.current);
-    cancelAnimationFrame(magpieFocusFrame.current);
-  }, []);
-  const toggleT3CodeBrowserBar = (tabId, showBrowserBar) => {
-    setT3codeShowBrowserBar(showBrowserBar);
-    cancelAnimationFrame(t3codeFocusFrame.current);
-    t3codeFocusFrame.current = requestAnimationFrame(() => {
-      const container =
-        browserHeaderRefs.current.get(tabId) ||
-        [...document.querySelectorAll("[data-browser-tab]")].find(
-          (node) => node.dataset.browserTab === tabId,
-        );
-      if (!container) return;
-      const target = showBrowserBar
-        ? (container.querySelector(".browser-more-trigger") ||
-           container.querySelector(".address-bar input") ||
-           container.querySelector("button:not(:disabled)"))
-        : (container.querySelector('[data-t3code-chrome-toggle="true"]') ||
-           container.querySelector("button:not(:disabled)"));
-      target?.focus();
-    });
-  };
-  const toggleMagpieBrowserBar = (tabId, showBrowserBar) => {
-    setMagpieShowBrowserBar(showBrowserBar);
-    cancelAnimationFrame(magpieFocusFrame.current);
-    magpieFocusFrame.current = requestAnimationFrame(() => {
-      const container =
-        browserHeaderRefs.current.get(tabId) ||
-        [...document.querySelectorAll("[data-browser-tab]")].find(
-          (node) => node.dataset.browserTab === tabId,
-        );
-      if (!container) return;
-      const target = showBrowserBar
-        ? (container.querySelector(".browser-more-trigger") ||
-           container.querySelector(".address-bar input") ||
-           container.querySelector("button:not(:disabled)"))
-        : (container.querySelector('[data-magpie-chrome-toggle="true"]') ||
-           container.querySelector("button:not(:disabled)"));
-      target?.focus();
+  const headerFocusFrame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(headerFocusFrame.current), []);
+  const showFullBar = (id, tabId, shown) => {
+    setFullBar((previous) => ({ ...previous, [id]: shown }));
+    cancelAnimationFrame(headerFocusFrame.current);
+    headerFocusFrame.current = requestAnimationFrame(() => {
+      const header = browserHeaderRefs.current.get(tabId);
+      const target = shown
+        ? header?.querySelector(".browser-more-trigger") || header?.querySelector(".address-bar input")
+        : header?.querySelector(`[data-${id}-chrome-toggle]`);
+      (target || header?.querySelector("button:not(:disabled)"))?.focus();
     });
   };
   const allAgentOAuthDomains = React.useMemo(() => {
@@ -801,179 +770,48 @@ function App() {
       ...(loginMode ? { login_mode: loginMode } : {}),
     });
   };
-  // page "settings" opens T3 Code's own settings page (official_settings.go).
-  const openT3Code = async (forceMode = "", page = "") => {
-    const directAvailable = isT3CodeDirectAvailable(t3code);
-    // Settings open in a workbench tab: only it can be moved on after pairing.
-    const effectiveForceMode = !directAvailable || page ? "workbench" : forceMode;
-    const wantDirect = (effectiveForceMode || t3code.open_mode) === "direct" && directAvailable;
-    let popup = null;
-    if (wantDirect) {
-      popup = window.open("about:blank", "_blank");
-      if (popup) {
-        try {
-          popup.opener = null;
-        } catch {
-          // Ignore if opener cannot be cleared in this environment.
-        }
-      }
-    }
-    const closeReservedPopup = () => {
-      if (popup && !popup.closed) {
-        try {
-          popup.close();
-        } catch {
-          // Ignore if popup could not be closed.
-        }
-      }
-      popup = null;
-    };
+  // Opens T3 Code or Magpie, in a workbench tab or directly in its own window.
+  // page "settings" opens the tool's own settings page (official_settings.go).
+  const openWebTool = async (id, forceMode = "", page = "") => {
+    const { name, store } = webTools[id];
+    const direct = directAvailable(store);
+    // T3 Code's settings open in a workbench tab: only it can be moved on after pairing.
+    const force = !direct || (page && id === "t3code") ? "workbench" : forceMode;
+    // Reserved before the request: a window opened after it would be blocked.
+    const popup = direct && (force || store.open_mode) === "direct" ? window.open("about:blank", "_blank") : null;
+    if (popup) try { popup.opener = null; } catch { /* some environments keep it */ }
+    const request = (mode, extra = page) => store.open({ workspace: contentWorkspace || workspace, ...(mode ? { force_mode: mode } : {}), ...(extra ? { page: extra } : {}) });
+    const showTab = (result) => showBrowserResult({ id: result.tab_id, kind: id, url: result.url, title: result.title || name });
     try {
-      const result = await t3code.open({
-        workspace: contentWorkspace || workspace,
-        ...(effectiveForceMode ? { force_mode: effectiveForceMode } : {}),
-        ...(page ? { page } : {}),
-      });
-      if (page && result?.settings_opened === false) notify("T3 Code 已打开；配对完成后，在它的侧栏打开「设置」");
+      const result = await request(force);
+      if (page && id === "t3code" && result?.settings_opened === false) notify("T3 Code 已打开；配对完成后，在它的侧栏打开「设置」");
       if (result?.mode === "direct" && result.direct_url) {
         if (popup && !popup.closed) {
           popup.location.replace(result.direct_url);
           popup.focus();
-          notify("已在新窗口极速直连打开 T3 Code");
           return result;
         }
-        const opened = window.open(result.direct_url, "_blank", "noopener");
-        if (opened) {
-          notify("已在新窗口极速直连打开 T3 Code");
-          return result;
-        }
-        const fallback = await t3code.open({
-          workspace: contentWorkspace || workspace,
-          force_mode: "workbench",
-        });
-        if (!fallback?.tab_id) {
-          throw new Error("新窗口弹窗被拦截，且未能在工作台标签中打开 T3 Code，请允许弹窗或重试");
-        }
-        showBrowserResult({
-          id: fallback.tab_id,
-          kind: "t3code",
-          url: fallback.url,
-          title: fallback.title || "T3 Code",
-        });
-        notify("当前窗口拦截了新窗口弹窗，已自动在工作台标签中打开 T3 Code");
+        if (window.open(result.direct_url, "_blank", "noopener")) return result;
+        const fallback = await request("workbench", id === "t3code" ? "" : page);
+        if (!fallback?.tab_id) throw new Error(`新窗口被拦截，也没能在工作台中打开 ${name}，请允许弹窗或重试`);
+        showTab(fallback);
+        notify(`新窗口被拦截，已在工作台中打开 ${name}`);
         return fallback;
       }
-      closeReservedPopup();
-      if (result?.tab_id) {
-        showBrowserResult({
-          id: result.tab_id,
-          kind: "t3code",
-          url: result.url,
-          title: result.title || "T3 Code",
-        });
-      }
+      popup?.close();
+      if (result?.tab_id) showTab(result);
       return result;
     } catch (error) {
-      closeReservedPopup();
+      popup?.close();
       notify(error.message);
       throw error;
     }
   };
-  const restartT3Code = async (tab) => {
+  const restartWebTool = async (id, tab) => {
     try {
-      await t3code.restart();
-      notify("T3 Code 服务已重启");
-      if (tab?.id && status?.ready) {
-        await action("/browser/reload", { id: tab.id });
-      }
-    } catch (error) {
-      notify(error.message);
-    }
-  };
-  // page "settings" opens Magpie's own Settings › General (official_settings.go).
-  const openMagpie = async (forceMode = "", page = "") => {
-    const directAvailable = isMagpieDirectAvailable(magpie);
-    const effectiveForceMode = !directAvailable ? "workbench" : forceMode;
-    const wantDirect = (effectiveForceMode || magpie.open_mode) === "direct" && directAvailable;
-    let popup = null;
-    if (wantDirect) {
-      popup = window.open("about:blank", "_blank");
-      if (popup) {
-        try {
-          popup.opener = null;
-        } catch {
-          // Ignore if opener cannot be cleared in this environment.
-        }
-      }
-    }
-    const closeReservedPopup = () => {
-      if (popup && !popup.closed) {
-        try {
-          popup.close();
-        } catch {
-          // Ignore if popup could not be closed.
-        }
-      }
-      popup = null;
-    };
-    try {
-      const result = await magpie.open({
-        workspace: contentWorkspace || workspace,
-        ...(effectiveForceMode ? { force_mode: effectiveForceMode } : {}),
-        ...(page ? { page } : {}),
-      });
-      if (result?.mode === "direct" && result.direct_url) {
-        if (popup && !popup.closed) {
-          popup.location.replace(result.direct_url);
-          popup.focus();
-          notify("已在新窗口极速直连打开 Magpie");
-          return result;
-        }
-        const opened = window.open(result.direct_url, "_blank", "noopener");
-        if (opened) {
-          notify("已在新窗口极速直连打开 Magpie");
-          return result;
-        }
-        const fallback = await magpie.open({
-          workspace: contentWorkspace || workspace,
-          force_mode: "workbench",
-          ...(page ? { page } : {}),
-        });
-        if (!fallback?.tab_id) {
-          throw new Error("新窗口弹窗被拦截，且未能在工作台标签中打开 Magpie，请允许弹窗或重试");
-        }
-        showBrowserResult({
-          id: fallback.tab_id,
-          kind: "magpie",
-          url: fallback.url,
-          title: fallback.title || "Magpie",
-        });
-        notify("当前窗口拦截了新窗口弹窗，已自动在工作台标签中打开 Magpie");
-        return fallback;
-      }
-      closeReservedPopup();
-      if (result?.tab_id) {
-        showBrowserResult({
-          id: result.tab_id,
-          kind: "magpie",
-          url: result.url,
-          title: result.title || "Magpie",
-        });
-      }
-      return result;
-    } catch (error) {
-      closeReservedPopup();
-      notify(error.message);
-      throw error;
-    }
-  };
-  const restartMagpie = async (tab) => {
-    try {
-      await magpie.restart();
-      notify("Magpie 服务已重启");
-      if (tab?.id && status?.ready) {
-        await action("/browser/reload", { id: tab.id });
-      }
+      await webTools[id].store.restart();
+      notify(webTools[id].name + " 服务已重启");
+      if (status?.ready) await action("/browser/reload", { id: tab.id });
     } catch (error) {
       notify(error.message);
     }
@@ -1908,11 +1746,10 @@ function App() {
     (tab.terminalKind === "claude-login" ? "新账号登录" : tab.claude_account_id ? "Claude 账号" : "");
   const displayTabs = orderedTabs(tabs, metadata).map((tab) => {
     const agentSpec = tab.agent_id ? agentCatalog.byId.get(tab.agent_id)?.spec : null;
-    const isT3 = tab.kind !== "terminal" && isT3CodeTab(tab, t3code);
-    const isMP = tab.kind !== "terminal" && !isT3 && isMagpieTab(tab, magpie);
+    const tool = tab.kind !== "terminal" && webToolOf(tab);
     const hasClaudeMeta = Boolean(tab.claude_account_id || tab.terminalKind === "claude-login");
     const codexLabel = !hasClaudeMeta ? codexTerminalLabel(tab, codexProfiles.accounts) : "";
-    if (!hasClaudeMeta && !codexLabel && !agentSpec && !isT3 && !isMP) return tab;
+    if (!hasClaudeMeta && !codexLabel && !agentSpec && !tool) return tab;
     return {
       ...tab,
       ...(hasClaudeMeta ? {
@@ -1925,12 +1762,10 @@ function App() {
         agentGlyph: agentSpec.glyph,
         agentAccentColor: agentSpec.accent_color,
       } : {}),
-      ...(isT3 ? { isT3Code: true } : {}),
-      ...(isMP ? { isMagpie: true } : {}),
+      ...(tool ? { webTool: tool } : {}),
     };
   });
-  const activeIsT3Code = Boolean(!desktopOpen && !showHome && !managementPage && current && isT3CodeTab(current, t3code));
-  const activeIsMagpie = Boolean(!desktopOpen && !showHome && !managementPage && current && !activeIsT3Code && isMagpieTab(current, magpie));
+  const activeTool = !desktopOpen && !showHome && !managementPage && current ? webToolOf(current) : "";
   const activeIsHerdr = Boolean(!desktopOpen && !showHome && !managementPage && current?.kind === "terminal" && current.terminalKind === "herdr");
   const browserTabs = displayTabs.filter((tab) => tab.kind !== "terminal");
   const switchTabs =
@@ -2071,51 +1906,20 @@ function App() {
   const paneTabs = tab => !dualBrowser ? browserTabs : browserTabs.filter(item =>
     item.id === tab.id || (tab.id === leftId && item.id !== rightId));
   const browserHeader = tab => {
-    const isT3 = isT3CodeTab(tab, t3code);
-    const isMP = !isT3 && isMagpieTab(tab, magpie);
-    if (isT3 && t3code.focus_chrome !== false && !t3codeShowBrowserBar) {
-      return <T3CodeHeader
-        tab={tab}
-        t3code={t3code}
-        ready={status.ready}
-        busy={busy}
-        compact={split}
-        sidebarButton={sidebarButton(paneSide(tab.id))}
-        exitButton={expandButton(tab)}
-        onReload={() => action("/browser/reload", { id: tab.id })}
-        onOpenDirect={() => { void openT3Code("direct").catch(() => {}); }}
-        onRestart={() => restartT3Code(tab)}
-        onToggleBrowserBar={() => toggleT3CodeBrowserBar(tab.id, true)}
-        onOfficialSettings={() => { void openT3Code("", "settings").catch(() => {}); }}
-        onSettings={() => openSettings("t3code")}
-        onClose={() => closeTab(tab)}
-        menu={terminalMenuAt(split ? `heading-${tab.id}` : "heading")}
-      />;
-    }
-    if (isMP && magpie.focus_chrome !== false && !magpieShowBrowserBar) {
-      return <MagpieHeader
-        tab={tab}
-        magpie={magpie}
-        ready={status.ready}
-        busy={busy}
-        compact={split}
-        sidebarButton={sidebarButton(paneSide(tab.id))}
-        exitButton={expandButton(tab)}
-        onReload={() => action("/browser/reload", { id: tab.id })}
-        onOpenDirect={() => { void openMagpie("direct").catch(() => {}); }}
-        onOpenTUI={() => { void openMagpieTUI().catch((e) => notify(e.message)); }}
-        onRestart={() => restartMagpie(tab)}
-        onToggleBrowserBar={() => toggleMagpieBrowserBar(tab.id, true)}
-        onOfficialSettings={() => { void openMagpie("workbench", "settings").catch(() => {}); }}
-        onSettings={() => openSettings("agents")}
-        onClose={() => closeTab(tab)}
-        menu={terminalMenuAt(split ? `heading-${tab.id}` : "heading")}
-      />;
-    }
+    const tool = webToolOf(tab);
+    if (slimHeader(tab)) return <IntegrationHeader id={tool} tab={tab} store={webTools[tool].store} ready={status.ready} busy={busy} compact={split}
+      sidebarButton={sidebarButton(paneSide(tab.id))} exitButton={expandButton(tab)}
+      menu={terminalMenuAt(split ? `heading-${tab.id}` : "heading")}
+      onReload={() => action("/browser/reload", { id: tab.id })}
+      onOpenDirect={() => { void openWebTool(tool, "direct").catch(() => {}); }}
+      onOpenTUI={tool === "magpie" ? () => { void openMagpieTUI().catch((e) => notify(e.message)); } : undefined}
+      onRestart={() => restartWebTool(tool, tab)}
+      onToggleBrowserBar={() => showFullBar(tool, tab.id, true)}
+      onOfficialSettings={() => { void openWebTool(tool, "workbench", "settings").catch(() => {}); }}
+      onSettings={() => openSettings(tool)} onClose={() => closeTab(tab)} />;
     return <BrowserHeader vault={passwordVault} onManageVault={() => openSettings("vault")} tab={tab} tabs={paneTabs(tab)} metadata={metadata}
       agentsById={agentCatalog.byId}
-      onFocusT3CodeChrome={isT3 ? () => toggleT3CodeBrowserBar(tab.id, false) : undefined}
-      onFocusMagpieChrome={isMP ? () => toggleMagpieBrowserBar(tab.id, false) : undefined}
+      onSlimHeader={tool ? () => showFullBar(tool, tab.id, false) : undefined} slimHeaderName={webTools[tool]?.name}
       vertical={browserTabLayout === "vertical"}
       ready={status.ready} busy={busy} focused={active === tab.id} compact={split} splitDrag={splitDrag}
       sidebarButton={sidebarButton(paneSide(tab.id))} exitButton={expandButton(tab)}
@@ -2256,18 +2060,16 @@ function App() {
             accountsReadyCount={totalReadyAccounts}
             agentsById={agentCatalog.byId}
             t3code={t3code}
-            t3codeActive={activeIsT3Code}
-            onOpenT3Code={(forceMode) => { void openT3Code(forceMode).catch(() => {}); }}
+            t3codeActive={activeTool === "t3code"}
+            onOpenT3Code={() => { void openWebTool("t3code").catch(() => {}); }}
             magpie={magpie}
-            magpieActive={activeIsMagpie}
-            onOpenMagpie={(forceMode) => { void openMagpie(forceMode).catch(() => {}); }}
+            magpieActive={activeTool === "magpie"}
+            onOpenMagpie={() => { void openWebTool("magpie").catch(() => {}); }}
             herdr={herdr}
             herdrActive={activeIsHerdr}
             onOpenHerdr={() => { void openHerdr().catch((e) => notify(e.message)); }}
             orca={orca}
             onOpenOrca={() => { void openOrca().catch((e) => notify(e.message)); }}
-            onShowOrcaPair={() => setOrcaPairOpen(true)}
-            onInstallAgents={() => openSettings("agents")}
             tailscaleOpen={managementPage === "tailscale"}
             updateAction={<AppUpdateButton updates={appUpdates} />}
             workspace={selectedProject || status.workspace}
@@ -2453,9 +2255,7 @@ function App() {
                   </section>
                 )}
                 {!macGuest && !desktopOpen && !showHome && webPanes.length > 0 && (() => {
-                  const t3FocusSingle = webPanes.length === 1 && isT3CodeTab(webPanes[0], t3code) && t3code.focus_chrome !== false && !t3codeShowBrowserBar;
-                  const magpieFocusSingle = webPanes.length === 1 && !isT3CodeTab(webPanes[0], t3code) && isMagpieTab(webPanes[0], magpie) && magpie.focus_chrome !== false && !magpieShowBrowserBar;
-                  const showVerticalRail = browserTabLayout === "vertical" && !t3FocusSingle && !magpieFocusSingle;
+                  const showVerticalRail = browserTabLayout === "vertical" && !(webPanes.length === 1 && slimHeader(webPanes[0]));
                   return (
                   <section className={`pane-lane browser-lane ${showVerticalRail ? "vertical-browser" : ""} ${dualBrowser ? "" : "split-" + paneSide(webPanes[0].id)}`}>
                     {showVerticalRail && <BrowserTabRail tabs={browserTabs} metadata={metadata}
@@ -2616,6 +2416,7 @@ function App() {
                 onNewTerminalHere={newTerminalHere}
                 onEditor={openEditor}
                 onOpenProject={(path) => setProjectDialog({ path })}
+                showProjects={sidebarCollapsed}
                 terminalMenuAt={terminalMenuAt}
               />}</SessionListView>
             )}
@@ -2626,7 +2427,7 @@ function App() {
               canRecheck={Boolean(status.ready && status.safety?.gate && !busy)} onRechecked={() => refreshStatus.current?.()}
               onDetails={() => setSafetyOpen(true)} onResources={openResourceSettings} />
             <span className="status-divider" />
-            <button onClick={() => openSettings("network")}>
+            <button className="status-exit" onClick={() => openSettings("network")}>
               <MapPin size={12} />
               <span className="status-label">
                 {status.network_error
@@ -2641,12 +2442,6 @@ function App() {
               </span>
             </button>
             <span className="status-divider" />
-            <button onClick={() => openSettings("region")}>
-              <Clock3 size={12} />
-              {settings.timezone}
-              {settings.auto_timezone ? " · 自动" : ""}
-            </button>
-            <span className="status-divider" />
             <NetworkLatency
               key={`${proxy?.mode || ""}:${proxy?.auto_source || ""}:${proxy?.active_node || proxy?.selected || ""}:${proxy?.revision}:${running}:${busy}:${Boolean(connectionError)}`}
               enabled={running && !busy && !connectionError}
@@ -2655,7 +2450,9 @@ function App() {
             />
             <span className="status-spacer" />
             <AudioControls audio={audio} />
-            <EnvironmentClock timezone={settings.timezone} clock12Hour={settings.clock_12_hour} />
+            <button onClick={() => openSettings("region")} title={"环境时区 " + settings.timezone + (settings.auto_timezone ? "（跟随出口）" : "")}>
+              <EnvironmentClock timezone={settings.timezone} clock12Hour={settings.clock_12_hour} />
+            </button>
             <span className="status-feedback" role="status">
               {/* The footer's own restart button sits beside this text. */}
               <EnvironmentRestartContext.Provider value={null}>
@@ -2664,9 +2461,7 @@ function App() {
                   : running
                     ? needsEnvironmentRestart(status.job?.error)
                       ? status.job.error
-                      : status.ready
-                        ? isCloudWorkbench() ? "文件保存在云端" : "文件与本机同步"
-                        : "环境运行中 · 浏览器待恢复"
+                      : status.ready ? "" : "环境运行中 · 浏览器待恢复"
                     : "")} />
               </EnvironmentRestartContext.Provider>
             </span>
@@ -2714,20 +2509,16 @@ function App() {
           onConfirm={confirm}
           onOpenAgentAccounts={openAgentAccounts}
           onLaunchAgent={(id) => launchAgentTerminal(id).catch((e) => notify(e.message))}
-          onOpenT3Code={openT3Code}
-          onOpenMagpie={openMagpie}
+          onOpenT3Code={(mode, page) => openWebTool("t3code", mode, page)}
+          onOpenMagpie={(mode, page) => openWebTool("magpie", mode, page)}
           onOpenMagpieTUI={() => openMagpieTUI().catch((e) => notify(e.message))}
           onOpenHerdr={() => openHerdr().catch((e) => notify(e.message))}
           onOpenOrca={(opts) => openOrca(opts)}
           onShowOrcaPair={() => setOrcaPairOpen(true)}
         />
       )}
-      <OrcaPairModal
-        open={orcaPairOpen}
-        onClose={() => setOrcaPairOpen(false)}
-        store={orca}
-      />
       </Suspense>
+      {orcaPairOpen && <Suspense fallback={null}><OrcaPairModal onClose={() => setOrcaPairOpen(false)} store={orca} /></Suspense>}
       <Suspense fallback={null}>
       {projectDialog && (
         <ProjectDialog

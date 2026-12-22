@@ -46,13 +46,13 @@ export default function GuestOrcaRecovery({ ready }) {
   }
 
   return (
-    <details className="orca-advanced" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="integration-advanced" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>客机 Orca 会话恢复</summary>
-      <div className="orca-advanced-body">
+      <div>
         <p className="field-help">
           在原 Orca 中打开 Codex 会话后登记其客机工作区。Cage 会核对原账号和会话，客机重启后在同一个 Orca 工作区继续。
         </p>
-        <form className="orca-server-settings" onSubmit={(event) => {
+        <form className="integration-form" onSubmit={(event) => {
           event.preventDefault();
           void update({ action: "register", runtime, workspace: workspace.trim() });
         }}>

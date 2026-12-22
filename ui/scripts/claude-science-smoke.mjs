@@ -43,10 +43,10 @@ async function walk(mode) {
     const button = name => card.getByRole("button", { name, exact: true });
     const alertText = text => pane.getByRole("alert").filter({ hasText: text }).waitFor({ timeout: 15000 });
 
-    // The row sits right after Claude Desktop in the first group.
+    // The row sits right after Claude Desktop, under 更多.
     await row.waitFor();
-    const group = await nav.locator(".sidebar-nav-group").first().getByRole("button").allTextContents();
-    assert.deepEqual(group.map(text => text.trim()).filter(Boolean).slice(0, 4), ["工作台", "浏览器", "Claude Desktop", "Claude Science"]);
+    const rows = (await nav.getByRole("button").allTextContents()).map(text => text.trim());
+    assert.deepEqual(rows.slice(rows.indexOf("更多"), rows.indexOf("更多") + 3), ["更多", "Claude Desktop", "Claude Science"]);
 
     // 1. Unsupported: the server's reason, nothing to press.
     await row.click();

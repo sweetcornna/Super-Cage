@@ -130,10 +130,6 @@
 .mac-login-help { margin: 0; padding: 10px 16px; color: #ffffffb3; font-size: 12px; line-height: 1.5; text-align: center; }
 .mac-login-password { display: inline-flex; align-items: center; padding: 4px 8px; font-family: monospace; overflow-wrap: anywhere; }
 .mac-setup-hint { position: absolute; bottom: 12px; left: 12px; z-index: 1; max-width: calc(100% - 24px); margin: 0; padding: 8px 12px; border-radius: 8px; color: #fff; background: #17191eee; font-size: 13px; pointer-events: none; }
-.mac-first-setup { align-items: safe center; }
-.mac-first-setup .welcome-content { width: min(100%, 700px); text-align: left; }
-.mac-first-setup ol { padding-left: 24px; line-height: 1.6; }
-.mac-first-setup li + li { margin-top: 10px; }
 .mac-setup-hint p { margin: 0; }
 .mac-setup-hint p + p { margin-top: 4px; }
 .mac-login-fullscreen[data-mode="maintenance"] { display: grid; place-items: center; padding: 16px; background: #0008; }

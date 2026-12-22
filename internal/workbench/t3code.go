@@ -527,7 +527,7 @@ func (s *Server) ensureManagedT3CodeRunning(ctx context.Context, restart bool, w
 		return cfg, t3CodeGuestStatus{}, err
 	}
 	if !cfg.Enabled {
-		return cfg, t3CodeGuestStatus{}, errors.New("请先在「设置 → T3 Code」中启用接入后再启动服务")
+		return cfg, t3CodeGuestStatus{}, errors.New("请先在「设置 → 集成」中启用 T3 Code 后再启动服务")
 	}
 	if cfg.Mode != "managed" {
 		return cfg, t3CodeGuestStatus{Running: cfg.ExternalURL != ""}, nil
@@ -795,7 +795,7 @@ func (s *Server) t3CodeOpenHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !cfg.Enabled {
-		http.Error(w, "请先在「设置 → T3 Code」中启用接入", http.StatusConflict)
+		http.Error(w, "请先在「设置 → 集成」中启用 T3 Code", http.StatusConflict)
 		return
 	}
 	mode := cfg.OpenMode

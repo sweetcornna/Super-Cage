@@ -698,28 +698,6 @@
   .shortcut-list > div:last-child {
     border-bottom: 0;
   }
-  .project-explanation {
-    display: flex;
-    gap: 12px;
-    margin-top: 12px;
-    padding: 16px 0;
-    border-top: 1px solid var(--line);
-  }
-  .project-explanation svg {
-    flex: none;
-    margin-top: 2px;
-    color: var(--muted);
-  }
-  .project-explanation strong {
-    color: var(--ink);
-    font-weight: 500;
-  }
-  .project-explanation p {
-    margin: 4px 0 0;
-    color: var(--muted);
-    font-size: var(--fs-caption);
-    line-height: 1.65;
-  }
   .setting-summary-row {
     display: flex;
     flex-direction: column;

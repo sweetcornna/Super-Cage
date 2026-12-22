@@ -80,16 +80,6 @@
 .address-site[aria-expanded="true"] {
   background: var(--soft);
 }
-.files-button {
-  border-left: 1px solid var(--line);
-  border-radius: 0;
-  padding-left: 8px;
-  width: 36px;
-  color: var(--ink);
-}
-.files-button:hover:not(:disabled) {
-  border-left: 1px solid var(--line);
-}
 /* Downloads and uploads: the panel floats under the toolbar; files are
    hairline rows with quiet text actions. */
 .browser-download-panel {

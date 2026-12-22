@@ -1,0 +1,67 @@
+/* The 36px header over a T3 Code or Magpie page. */
+.integration-chrome {
+  border-bottom: 1px solid var(--line);
+  background: var(--chrome);
+}
+
+.integration-header-row {
+  height: 36px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  min-width: 0;
+}
+
+.integration-header-identity,
+.integration-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.integration-header-identity strong {
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.integration-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.integration-state::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.integration-state.on::before {
+  background: var(--green);
+}
+
+.integration-header-actions {
+  gap: 4px;
+  flex: none;
+}
+
+.integration-header-actions .icon-button {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+}
+
+.integration-chrome.split-chrome .integration-state {
+  display: none;
+}

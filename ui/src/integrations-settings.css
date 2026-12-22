@@ -1,0 +1,223 @@
+/* 集成: rows with hairlines; an opened row shows its actions, the rest folds
+   under 高级设置. */
+.integration-card {
+  border-bottom: 1px solid var(--line);
+  padding: 14px 0;
+}
+
+.integrations > .section-title + .integration-card {
+  border-top: 1px solid var(--line);
+}
+
+.integration-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings-page .settings-content .integration-summary {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  display: grid;
+  justify-content: start;
+  justify-items: start;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  white-space: normal;
+}
+
+.integration-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.integration-title strong {
+  font-size: var(--fs-body);
+  font-weight: 500;
+}
+
+.integration-title .integration-state {
+  font-weight: 400;
+}
+
+.integration-title .integration-state::before {
+  align-self: center;
+}
+
+.integration-card small {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.integration-chevron {
+  flex: none;
+  color: var(--faint);
+  pointer-events: none;
+  transition: transform 0.16s ease-out;
+}
+
+.integration-card.open .integration-chevron {
+  transform: rotate(180deg);
+}
+
+.integration-card > :is(.integration-body:not([hidden]), .error-message, .integration-note) {
+  margin: 14px 0 4px 40px;
+}
+
+.integration-body:not([hidden]),
+.integration-advanced > div {
+  display: grid;
+  gap: 16px;
+}
+
+.integration-advanced > div {
+  padding-top: 16px;
+}
+
+.integration-advanced > summary {
+  width: max-content;
+  color: var(--muted);
+  font-size: var(--fs-secondary);
+  cursor: pointer;
+}
+
+.integration-advanced > summary:hover,
+.integration-advanced[open] > summary {
+  color: var(--ink);
+}
+
+.integration-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-secondary);
+  line-height: 1.6;
+}
+
+.integration-note > svg {
+  flex: none;
+}
+
+.integration-actions,
+.integration-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.integration-form {
+  align-items: flex-end;
+}
+
+.integration-form > label {
+  flex: 1 1 200px;
+}
+
+.integration-form > small {
+  flex-basis: 100%;
+}
+
+.integration-form--grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px 12px;
+}
+
+.integration-form--grid > .integration-actions {
+  grid-column: 1 / -1;
+}
+
+.settings-page .settings-content .integration-body label:not(.check-line):not(.choice) {
+  margin: 0;
+}
+
+.settings-page .settings-content .integration-body .toggle-row {
+  padding: 0;
+  border: 0;
+}
+
+.integrations > .integration-advanced {
+  margin-top: 20px;
+}
+
+.integration-field,
+.integration-bindings {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.integration-label,
+.integration-bindings > strong {
+  font-size: var(--fs-secondary);
+  font-weight: 500;
+}
+
+.integration-bindings {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.integration-label,
+.integration-bindings > strong {
+  font-size: var(--fs-secondary);
+  font-weight: 500;
+}
+
+.integration-body .segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--r-md);
+  background: var(--soft);
+}
+
+.settings-page .settings-content .integration-body .segmented button {
+  min-height: calc(var(--h-control) - 6px);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-secondary);
+}
+
+.settings-page .settings-content .integration-body .segmented button.selected {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 10%, transparent);
+}
+
+.integration-bindings {
+  justify-items: stretch;
+}
+
+.integration-bindings > button {
+  justify-self: start;
+}
+
+.integration-binding {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) minmax(160px, 240px);
+  align-items: center;
+  gap: 4px 10px;
+  font-size: var(--fs-secondary);
+}
+
+.integration-binding > small {
+  grid-column: 2 / -1;
+  margin: 0;
+}

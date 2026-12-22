@@ -729,7 +729,7 @@ func (s *Server) ensureManagedOrcaRunning(ctx context.Context, restart bool, wor
 		return cfg, orcaGuestStatus{}, err
 	}
 	if !cfg.Enabled {
-		return cfg, orcaGuestStatus{}, errors.New("请先在「设置 → Orca Server」中启用接入后再启动服务")
+		return cfg, orcaGuestStatus{}, errors.New("请先在「设置 → 集成」中启用 Orca Server 后再启动服务")
 	}
 	if !s.vmRunning() && s.agentCLIs.runtimeHook == nil {
 		return cfg, orcaGuestStatus{}, errors.New("请先启动 Cage 环境后再运行 Orca Server")

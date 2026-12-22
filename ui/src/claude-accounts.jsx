@@ -1,6 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, Pencil, Plus, RefreshCw, TerminalSquare, Timer } from "lucide-react";
-import { api } from "./api";
 import { InlineSelect } from "./inline-select";
 import { LaunchAccountPolicy, launchModeLabel } from "./launch-account-policy";
 import { EmptyState } from "./drawings";
@@ -8,42 +7,6 @@ import { ProviderMark } from "./provider-mark";
 import { GROUP_SENTENCE, MANUAL_SENTENCE, OFFER_TEXT, offerChange, preferredLabel, ruleSentence, schedulingBody, showOffer, UNGROUPED_LABEL, ungroupedChange } from "./claude-scheduling-state.mjs";
 import { useWindowVisibility } from "./window-visibility";
 import "./claude-accounts.css";
-
-// Ordinary reads never start an upstream usage query.
-export function useClaudeAccounts() {
-  const [registry, setRegistry] = useState(null);
-  const [error, setError] = useState("");
-  const generation = useRef(0);
-  const pendingMutation = useRef(0);
-  const polling = useRef(false);
-  const load = useCallback(async (change, visiblePanel = false) => {
-    if (!change && (pendingMutation.current || (visiblePanel && polling.current))) return;
-    const request = ++generation.current;
-    if (change) pendingMutation.current++;
-    else if (visiblePanel) polling.current = true;
-    try {
-      const value = await api(visiblePanel ? "/claude-accounts?panel=visible" : "/claude-accounts", change);
-      if (!Array.isArray(value?.accounts)) throw new Error("无法读取 Claude 账号列表");
-      if (generation.current === request) {
-        setRegistry(value);
-        setError("");
-      }
-      return value.accounts;
-    } catch (e) {
-      if (generation.current === request) setError(e.message);
-      if (change) throw e;
-    } finally {
-      if (change) pendingMutation.current--;
-      else if (visiblePanel) polling.current = false;
-    }
-  }, []);
-  useEffect(() => { load(); return () => { generation.current++; }; }, [load]);
-  return { accounts: registry?.accounts ?? null, detected: registry?.detected,
-    detectionStatus: registry?.detection_status, detectionError: registry?.detection_error,
-    usageRunning: registry?.usage_panel_running, usageUnavailable: registry?.usage_unavailable_reason,
-    scheduling: registry?.scheduling || {mode:"balanced",switch_policy:"ask"}, schedulingAPI: registry?.scheduling_api || 0,
-    handoff_api: registry?.handoff_api || 0, loginNotice: registry?.login_notice, error, load };
-}
 
 const statusLabels = {
   pending: "等待登录", ready: "已登录", signed_out: "需要登录",

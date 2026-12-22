@@ -147,6 +147,28 @@
   .sidebar-link:hover:not(:disabled) {
     background: var(--hover);
   }
+  .sidebar-more {
+    color: var(--muted);
+  }
+  .sidebar-more > svg {
+    transition: transform 0.16s ease-out;
+  }
+  .sidebar-more[aria-expanded="true"] > svg {
+    transform: rotate(90deg);
+  }
+  .sidebar-integration-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sidebar-running-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-left: auto;
+    border-radius: 50%;
+    background: var(--green);
+  }
   .sidebar-link.selected,
   .sidebar-browser-row.selected {
     background: var(--selected);
@@ -179,8 +201,7 @@
     min-height: 1.8571rem;
     margin-right: 4px;
   }
-  .sidebar-link kbd,
-  .shortcut-hint {
+  .sidebar-link kbd {
     margin-left: auto;
     padding: 0;
     border: 0;
@@ -188,10 +209,6 @@
     color: var(--faint);
     font-family: inherit;
     font-size: var(--fs-caption);
-  }
-  .trailing-icon {
-    margin-left: auto;
-    color: var(--muted);
   }
 
   .sidebar-scroll {
@@ -1137,6 +1154,20 @@
   .home-environment-body {
     position: relative;
   }
+  /* Nothing to say but ready: the state and its actions on one line. */
+  .home-environment.is-calm {
+    padding: 16px 18px 16px 24px;
+  }
+  .is-calm > .home-environment-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 24px;
+  }
+  .is-calm .start-project-footer {
+    margin-top: 0;
+  }
   /* The terminal picker drops over the lists instead of stretching the card. */
   .home-environment .terminal-create-menu {
     position: absolute;
@@ -1358,8 +1389,7 @@
     .content-breadcrumb > button {
       max-width: 180px;
     }
-    .status-bar > .status-divider,
-    .status-bar > button:nth-of-type(3) {
+    .status-bar > .status-divider {
       display: none;
     }
     .welcome {
@@ -1373,6 +1403,9 @@
     .home-lists {
       grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
       gap: 24px;
+    }
+    .home-lists.single {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
   @media (max-width: 720px) {
@@ -1388,7 +1421,7 @@
     .content-breadcrumb > button {
       max-width: 145px;
     }
-    .status-bar > button:nth-of-type(2),
+    .status-bar > .status-exit,
     .status-feedback,
     .status-feedback:has(.safety-checklist-link) {
       display: none;

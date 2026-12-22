@@ -33,7 +33,7 @@ try {
   });
   await open.waitFor();
   const position = await open.boundingBox(), browserPosition = await page.getByRole("button", { name: "打开浏览器", exact: true }).boundingBox();
-  // Tailscale opens the connections group, right after the work group (工作台 · 浏览器 · Claude Desktop · Claude Science).
+  // Under 更多: Claude Desktop · Claude Science · Tailscale.
   const desktopPosition = await page.getByRole("button", { name: "Claude Desktop", exact: true }).boundingBox();
   const sciencePosition = await page.getByRole("button", { name: "Claude Science", exact: true }).boundingBox();
   assert.ok(sciencePosition.y > desktopPosition.y && sciencePosition.y < desktopPosition.y + desktopPosition.height * 2, "Claude Science follows Claude Desktop");

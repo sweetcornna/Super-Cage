@@ -30,7 +30,7 @@ import { useWindowVisibility } from "./window-visibility";
 import { displayGeometry, displayRatio, displaySizeSync, watchPixelRatio } from "./remote-display.mjs";
 import { displayRestoreAfterMs } from "./display-session.mjs";
 import { displayKey, displaySessions } from "./remote-session.js";
-import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { SessionAccount } from "./session-account";
 import { AgentTerminalBar } from "./agent-terminal-bar";
 import { codexLaunchRefused, createTerminalRenderer, terminalLastLine } from "./terminal-renderer.mjs";

@@ -95,8 +95,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.settings-page .settings-sidebar nav {
-  gap: 2px;
+.settings-page .settings-sidebar nav,
+.settings-page .settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.settings-page .settings-nav-group + .settings-nav-group {
+  margin-top: 6px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
 }
 .settings-page .settings-sidebar nav button {
   flex-shrink: 0;
@@ -326,25 +334,6 @@
 }
 .settings-page .setting-summary-row strong {
   font-size: var(--s-md);
-}
-.settings-page .settings-content .project-explanation {
-  gap: 14px;
-  margin: 8px 0 0;
-  padding: 16px 18px;
-  border: 0;
-  border-radius: var(--r-lg);
-  background: var(--soft);
-}
-.settings-page .settings-content .project-explanation strong {
-  font-size: var(--s-md);
-  font-weight: 600;
-  color: var(--strong);
-}
-.settings-page .settings-content .project-explanation p {
-  margin-top: 6px;
-  font-size: var(--s-xs);
-  line-height: 1.7;
-  color: var(--muted);
 }
 .settings-page .settings-content .probe-line {
   gap: 14px;

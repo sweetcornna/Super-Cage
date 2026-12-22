@@ -423,7 +423,7 @@ func (s *Server) herdrActionHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action != "stop" && !cfg.Enabled {
-		http.Error(w, "请先在「设置 → Agent CLI」中启用 Herdr 后再启动服务", http.StatusConflict)
+		http.Error(w, "请先在「设置 → 集成」中启用 Herdr 后再启动服务", http.StatusConflict)
 		return
 	}
 	if !s.vmRunning() {

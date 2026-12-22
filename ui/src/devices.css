@@ -244,9 +244,6 @@
 .devices-waiting {
   color: var(--ink);
 }
-.devices-footer-note {
-  margin-right: auto;
-}
 .modal-footer .devices-copy {
   margin-right: auto;
 }
