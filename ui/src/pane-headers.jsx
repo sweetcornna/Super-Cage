@@ -96,7 +96,7 @@ export function BrowserTabRail({ tabs, metadata, active, ready, busy, splitDrag,
 }
 
 export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready, busy, focused, compact, triggerRef, vertical,
-  sidebarButton, exitButton, splitDrag, agentsById, onFocusT3CodeChrome, onFocusMagpieChrome, onSelect, onClose, onRename, onPin, onReorder, onNew,
+  sidebarButton, exitButton, splitDrag, agentsById, onSlimHeader, slimHeaderName, onSelect, onClose, onRename, onPin, onReorder, onNew,
   location, menu, back, forward, action, onNavigate, onOpen, onNewPrivate, onNewRegular, onCloseBrowser, onSettings, onReturnToLogin, onReload, downloads, onStatus, onEditor, onRecover, recoveringEditor }) {
   const [address, setAddress] = useState("");
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -245,16 +245,9 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
         if (item && !item.closest(".vault-browser")) { setToolsOpen(false); toolsTrigger.current?.focus(); }
       }}>
       <div className="browser-more-actions">
-        {onFocusT3CodeChrome && (
-          <button className="browser-menu-item" role="menuitem" onClick={onFocusT3CodeChrome}>
-            <PanelTopClose size={16} />收起为 T3 极简顶栏
-          </button>
-        )}
-        {onFocusMagpieChrome && (
-          <button className="browser-menu-item" role="menuitem" onClick={onFocusMagpieChrome}>
-            <PanelTopClose size={16} />收起为 Magpie 极简顶栏
-          </button>
-        )}
+        {onSlimHeader && <button className="browser-menu-item" role="menuitem" onClick={onSlimHeader}>
+          <PanelTopClose size={16} />收起为 {slimHeaderName} 顶栏
+        </button>}
         <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={onNewPrivate}><ScanEye size={16} />新建无痕标签</button>
         {tab.incognito && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={onNewRegular}><Globe2 size={16} />新建普通标签</button>}
         {!tab.login && tab.kind !== "browser-settings" && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => openBrowserData({ view: "site", tab, fallback: () => setCookiesOpen(true) })}><Cookie size={16} />管理 Cookie</button>}

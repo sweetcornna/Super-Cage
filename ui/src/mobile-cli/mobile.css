@@ -97,7 +97,6 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .session-list { list-style: none; margin: 0; padding: 0; }
 .session-row { display: flex; align-items: center; text-align: left; gap: 12px; width: 100%; min-height: 68px; padding: 11px 1px; background: none; border: 0; border-bottom: 1px solid var(--line); }
 .session-row:hover { background: var(--soft); }
-.session-icon { display: grid; place-items: center; width: 35px; height: 35px; flex: none; background: var(--soft); border-radius: 10px; }
 .row-detail { display: grid; min-width: 0; flex: 1; gap: 4px; }
 .row-detail strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-detail small, .status-label, .note { color: var(--muted); font-size: 13px; }
@@ -133,11 +132,8 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .approval pre { margin: 8px 0; padding: 10px; border-radius: 6px; background: var(--soft); font: 13px/1.55 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: min(15rem, 32vh); }
 .approval-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .compose { flex: none; border-top: 1px solid var(--line); padding: 10px 16px max(10px, var(--safe-bottom, env(safe-area-inset-bottom))); }
-.composer-field { display: flex; align-items: center; gap: 8px; min-height: 56px; border: 1px solid var(--line); border-radius: 999px; background: var(--paper); padding: 5px 5px 5px 18px; }
-.composer-field:focus-within { border-color: var(--focus); }
 .compose textarea { display: block; flex: 1; min-width: 0; width: 100%; height: 24px; resize: none; background: transparent; border: 0; border-radius: 0; outline: none; font-size: 16px; line-height: 24px; padding: 0; }
 .compose textarea::placeholder { color: var(--muted); }
-.composer-action { display: flex; align-items: center; justify-content: center; flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--ink); color: var(--button-ink); }
 .compose > .note { margin-bottom: 8px; }
 .compose .notice { margin: 0 0 8px; border-radius: 12px; max-height: 18vh; overflow-y: auto; }
 .spin { animation: spin .9s linear infinite; }
@@ -148,7 +144,6 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
   .topbar { min-height: 42px; padding-block: 0; } .topbar .icon-button { min-height: 40px; }
   .chat-header { padding-block: 5px; } .compose { padding-top: 5px; }
 }
-.workspace-tool-icon { display: flex; align-items: center; justify-content: center; flex: none; }
 .workspace-topbar { gap: 3px; padding-inline: 7px 15px; }
 .workspace-topbar .top-actions { margin-left: auto; }
 .workspace-drawer {
@@ -195,7 +190,6 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .tree-sessions button { width:100%; min-height:40px; font-size:14px; }
 .tree-sessions button[aria-current="page"] { background:var(--selected); }
 .tree-empty { padding:7px 8px 10px; font-size:13px; color:var(--muted); }
-.workspace-placeholder { display:grid; place-content:center; justify-items:center; gap:14px; flex:1; padding:16px; color:var(--muted); text-align:center; }
 
 .phone-workspace { width: 100%; border: 0; }
 .phone-workspace .workspace-drawer { left: 0; }
@@ -210,9 +204,6 @@ h2 { font-size: 17px; line-height: 1.45; font-weight: 620; }
 .session-actions { position:absolute; inset:0 0 0 auto; display:flex; align-items:center; width:var(--session-reveal); background:var(--paper); }
 .session-actions[hidden] { display:none; }
 .session-actions button { flex:0 0 40px; width:40px; min-height:44px; padding:4px; display:grid; place-content:center; border:0; background:transparent; border-radius:8px; }
-.session-delete { color:var(--error); }
-.session-actions .session-delete { color:var(--muted); }
-.session-actions .session-delete:hover, .session-actions .session-delete:hover svg { color:var(--error); }
 .session-list .session-select { min-height:64px; }
 .session-dialog { width:min(360px, calc(100% - 32px)); margin:auto; border:1px solid var(--line); border-radius:16px; padding:20px; background:var(--paper); color:var(--ink); }
 .session-dialog::backdrop { background:#0006; }

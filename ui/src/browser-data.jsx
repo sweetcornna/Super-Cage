@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Clock3, Cookie, ExternalLink, Globe2, KeyRound, LockKeyhole, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, Trash2, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, Clock3, Cookie, ExternalLink, KeyRound, LockKeyhole, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, Trash2, X } from "lucide-react";
 import { api } from "./api";
 import { Modal } from "./modal";
 import { InlineSelect } from "./inline-select";

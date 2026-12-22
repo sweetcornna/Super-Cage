@@ -96,11 +96,9 @@ try {
   await piCard().getByText("本地包 · 3f2a1b9c").first().waitFor();
   assert.equal(await piCard().getByRole("button", { name: "更新到新版" }).count(), 0, "no npm update over a pin");
   assert.equal(await piCard().getByRole("combobox", { name: "默认安装渠道" }).count(), 0);
-  const catalog = page.locator(".agent-catalog-grid article").filter({ hasText: "Pi Agent" });
-  await catalog.getByRole("button", { name: "重装本地包" }).waitFor();
-  assert.equal(await catalog.getByRole("combobox").count(), 0);
+  assert.equal(await page.locator(".agent-catalog-grid article").filter({ hasText: "Pi Agent" }).count(), 0, "an installed Agent is not offered again");
   if (shots) await piCard().screenshot({ path: shots + "-settings-pinned-card.png" });
-  await catalog.getByRole("button", { name: "重装本地包" }).click();
+  await piCard().getByRole("button", { name: "重装本地包" }).click();
   await page.waitForFunction(() => true);
   assert.deepEqual(sent.installs.at(-1), { agent_id: "pi", channel: "local-package" });
 

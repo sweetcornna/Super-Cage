@@ -113,7 +113,7 @@ async function run({ theme, viewport }) {
     assert.deepEqual(agentCalls(), [""], "one plain read when the settings open");
     assert.equal(chunks.length, 0, "the section's code loads only when its row is chosen");
     const labels = await settingsNav(page).getByRole("button").allTextContents();
-    assert.deepEqual(labels.slice(labels.indexOf("环境与恢复"), labels.indexOf("环境与恢复") + 3), ["环境与恢复", "其他客户端", "关于"], "the row sits after 环境与恢复");
+    assert.deepEqual(labels.slice(-2), ["其他客户端", "关于"], "the row sits last before 关于");
 
     // The section: one read with verify, then still while it idles (no polling).
     model.entries = gallery[0];

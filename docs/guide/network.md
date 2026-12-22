@@ -205,6 +205,6 @@ reality-opts:
 
 ## 通过 Tailscale 私网使用 SSH
 
-从侧栏「浏览器」下方打开「Tailscale」，在 Super Cage 浏览器授权后，可让本机与 Super Cage 环境通过私网双向 SSH。连接步骤、公钥和本机 SSH 服务要求见 [Tailscale 与 SSH 私网](tailscale.md)。
+在侧栏展开「更多」，打开「Tailscale」，在 Super Cage 浏览器授权后，可让本机与 Super Cage 环境通过私网双向 SSH。连接步骤、公钥和本机 SSH 服务要求见 [Tailscale 与 SSH 私网](tailscale.md)。
 
 私网访问由用户主动启用，并受设备和 SSH 授权约束。外层通信继续经过 Super Cage 受控出口，暂停外网或代理中断会影响连接。这个入口与默认阻断的主机、局域网直连分别处理，不开放主机公网监听或子网路由。

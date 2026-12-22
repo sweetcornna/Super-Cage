@@ -136,20 +136,6 @@
   color: var(--ink);
   font-size: var(--fs-secondary);
 }
-.claude-shortcuts {
-  padding: 2px 0 6px;
-}
-.terminal-choice-buttons {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 20px;
-}
-.terminal-choice-buttons button {
-  justify-content: flex-start;
-  padding: 14px 16px;
-  border-radius: var(--r-lg);
-}
 @media (max-height: 650px) {
   .desktop-empty {
     padding-top: 24px;

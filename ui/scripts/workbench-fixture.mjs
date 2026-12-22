@@ -22,6 +22,8 @@ export async function createWorkbench({
   startupFailure = false,
   waitForReady = true,
   initialization = { required: false },
+  // The sidebar's 更多 group, which starts folded for a new user.
+  sidebarMore = true,
   // A name from claude-science-fixtures.json: what GET /api/claude-science returns.
   claudeScience = "not-installed",
   // Serve Codex sessions (one per owner state) from codex-session-fixture.mjs.
@@ -114,6 +116,9 @@ export async function createWorkbench({
   await page.addInitScript((renderer) => {
     try { localStorage.setItem("cage-terminal-renderer", renderer); } catch { /* storage may be off */ }
   }, process.env.CAGE_TERMINAL_RENDERER || "dom");
+  if (sidebarMore) await page.addInitScript(() => {
+    try { localStorage.getItem("cage-sidebar-more") ?? localStorage.setItem("cage-sidebar-more", "true"); } catch { /* storage may be off */ }
+  });
   await page.exposeFunction("chooseTestFolder", () => state.chosenFolder);
   await page.exposeFunction("requestNativeForTest", async (body) => nativeRequest ? nativeRequest(body) : null);
   await page.addInitScript(() => {

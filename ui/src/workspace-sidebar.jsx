@@ -1,6 +1,8 @@
 import { shortcut } from "./platform.mjs";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Boxes,
+  ChevronRight,
   CircleAlert,
   ExternalLink,
   FlaskConical,
@@ -14,17 +16,15 @@ import {
   Network,
   PanelLeftClose,
   Plus,
-  QrCode,
   RefreshCw,
   Settings,
   Server,
   SquareTerminal,
   UsersRound,
-  Zap,
 } from "lucide-react";
 import { EnvironmentShield } from "./environment-shield";
 import { BrandMark } from "./brand";
-import { projectName } from "./workspace-state.mjs";
+import { projectName, readLocal } from "./workspace-state.mjs";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { projectRows, sessionKey } from "./session-order.mjs";
 import { mixedSessionRows } from "./session-provider.mjs";
@@ -33,13 +33,14 @@ import { orphanLoginTerminals } from "./login-terminals.mjs";
 import { useSSHNavigation } from "./remote-hosts";
 import { GuestSystemIcon } from "./guest-system-icon";
 import { getClientContext, isCloudWorkbench, isRemoteClient } from "./client-context.mjs";
-import { VirtualMachines } from "./virtual-machines";
 import { AgentIcon } from "./agent-icon";
 import { ProviderMark } from "./provider-mark";
-import { isMagpieDirectAvailable } from "./magpie-panel";
-import { isT3CodeDirectAvailable, isT3CodeManagedSupported } from "./t3code-panel";
+import { directAvailable, managedSupported } from "./integration-state.mjs";
+
+const VirtualMachines = lazy(() => import("./virtual-machines").then((module) => ({ default: module.VirtualMachines })));
 
 const SESSION_PREVIEW_LIMIT = 5;
+const MORE_KEY = "cage-sidebar-more";
 
 // The collapse key of the sidebar's login-terminal group; no project path
 // can equal it.
@@ -103,8 +104,6 @@ export function WorkspaceSidebar({
   onOpenHerdr,
   orca = null,
   onOpenOrca,
-  onShowOrcaPair,
-  onInstallAgents,
   onClaudeWeb,
   onClaudeDesktop,
   desktopOpen,
@@ -130,8 +129,36 @@ export function WorkspaceSidebar({
       setCollapsed((previous) => ({ ...previous, [activeWorkspace]: false }));
   }, [active, activeWorkspace]);
   const byProject = useMemo(() => projectRows(projectGroups, sessions, tabs), [projectGroups, sessions, tabs]);
+  const [more, setMore] = useState(() => readLocal(MORE_KEY, false));
   if (ssh?.expanded) return null;
   const healthy = ready && network.mode === "open";
+  const toggleMore = () => {
+    setMore(!more);
+    try { localStorage.setItem(MORE_KEY, JSON.stringify(!more)); } catch { /* the choice lasts for this window */ }
+  };
+  const browserActive = !desktopOpen && !home && !t3codeActive && !magpieActive && tabs.some((tab) => tab.id === active && tab.kind !== "terminal");
+  // A page opened in the workbench needs the browser; one opened directly only the environment.
+  const webBlocked = (store) => (!running && store.mode === "managed") ||
+    ((!directAvailable(store) || store.open_mode !== "direct") && (!ready || !browserAvailable));
+  const integrations = [
+    t3code?.enabled && { id: "t3code", name: "T3 Code", active: t3codeActive, running: t3code.running, open: onOpenT3Code, disabled: webBlocked(t3code),
+      setup: t3code.mode === "external" ? !t3code.external_url : !t3code.installed || !managedSupported(t3code, { guest_system: guestSystem }) },
+    magpie?.enabled && { id: "magpie", name: "Magpie", active: magpieActive, running: magpie.running, open: onOpenMagpie, disabled: webBlocked(magpie) },
+    herdr?.enabled && { id: "herdr", name: "Herdr", active: herdrActive, running: herdr.server_running, open: onOpenHerdr, disabled: !running || !herdr.installed },
+    orca?.enabled && { id: "orca", name: orca.installed ? "Orca" : "Orca Server", running: orca.running, open: onOpenOrca, disabled: !running, setup: !orca.installed },
+  ].filter(Boolean);
+  // Only a window on this computer manages the devices and terminals that reach it.
+  const local = !isRemoteClient() && !isCloudWorkbench();
+  // Folded under 更多; the one in use stays visible.
+  const tools = [
+    { name: "Claude Desktop", icon: Monitor, active: desktopOpen, onClick: onClaudeDesktop, disabled: !running || busy, title: "安装或打开 Claude Desktop" },
+    { name: "Claude Science", icon: FlaskConical, active: claudeScienceOpen, onClick: onClaudeScience, disabled: !running, title: "安装或打开 Claude Science" },
+    { name: "Tailscale", label: "打开 Tailscale", icon: Network, active: tailscaleOpen, onClick: onTailscale },
+    getClientContext().virtual_machines && { name: "虚拟机", icon: Boxes, "aria-haspopup": "dialog", onClick: () => setShowVirtualMachines(true) },
+    ssh && { name: "SSH", label: "SSH 主机", icon: Server, className: " ssh-navigation", onClick: ssh.open },
+    local && { name: "设备", icon: MonitorSmartphone, onClick: () => onSettings("devices") },
+    local && { name: "本机终端", icon: SquareTerminal, onClick: () => onSettings("local-terminal") },
+  ].filter(Boolean);
   return (
     <aside className="workspace-sidebar" aria-label="项目与终端">
       <div className="sidebar-top">
@@ -149,195 +176,37 @@ export function WorkspaceSidebar({
         </button>
       </div>
       <nav className="sidebar-navigation" aria-label="主导航">
-        {/* Groups: work surfaces · connections · accounts. Room for more rows in each. */}
         <div className="sidebar-nav-group">
-          <button
-            className={`sidebar-link ${home ? "selected" : ""}`}
-            onClick={onHome}
-          >
-            <Home size={17} />
-            工作台
-          </button>
-          <div className={`sidebar-browser-row ${!desktopOpen && !home && !t3codeActive && !magpieActive && tabs.some((tab) => tab.id === active && tab.kind !== "terminal") ? "selected" : ""}`}>
-            <button
-              className="sidebar-link"
-              onClick={onBrowser}
-              disabled={!ready || busy || !browserAvailable}
-              aria-label="打开浏览器"
-              title="打开浏览器"
-            >
-              <Globe2 size={17} />
-              浏览器
+          <button className={"sidebar-link" + (home ? " selected" : "")} onClick={onHome}><Home size={17} />工作台</button>
+          <div className={"sidebar-browser-row" + (browserActive ? " selected" : "")}>
+            <button className="sidebar-link" onClick={onBrowser} disabled={!ready || busy || !browserAvailable} aria-label="打开浏览器" title="打开浏览器">
+              <Globe2 size={17} />浏览器
             </button>
-            <button
-              className="icon-button sidebar-claude-shortcut"
-              onClick={onClaudeWeb}
-              disabled={!ready || busy || !browserAvailable}
-              aria-label="claude.ai"
-              title="打开 claude.ai"
-            >
+            <button className="icon-button sidebar-claude-shortcut" onClick={onClaudeWeb} disabled={!ready || busy || !browserAvailable} aria-label="claude.ai" title="打开 claude.ai">
               <ProviderMark provider="claude" size={18} decorative />
             </button>
           </div>
-          {t3code?.enabled && (() => {
-            const t3DirectAvailable = isT3CodeDirectAvailable(t3code);
-            const t3UsesWorkbench = !t3DirectAvailable || t3code.open_mode !== "direct";
-            const needsSetup = t3code.mode === "external" ? !t3code.external_url :
-              !t3code.installed || !isT3CodeManagedSupported(t3code, { guest_system: guestSystem });
-            return (
-              <div className={`sidebar-browser-row sidebar-t3code-row ${t3codeActive ? "selected" : ""}`}>
-                <button
-                  className="sidebar-link"
-                  onClick={() => needsSetup ? onSettings("t3code") : onOpenT3Code?.()}
-                  disabled={!needsSetup && (busy || (!running && t3code.mode === "managed") || (t3UsesWorkbench && (!ready || !browserAvailable)))}
-                  aria-current={t3codeActive ? "page" : undefined}
-                  aria-label={needsSetup ? "配置 T3 Code" : "打开 T3 Code"}
-                  title={needsSetup ? "配置 T3 Code" : t3code.running ? "打开 T3 Code（运行中）" : "打开 T3 Code"}
-                >
-                  <AgentIcon agentId="t3code" size={17} decorative />
-                  <span className="sidebar-t3code-label">T3 Code</span>
-                  {t3code.running && <i className="sidebar-t3code-dot" aria-hidden="true" title="运行中" />}
-                </button>
-                {t3DirectAvailable && !needsSetup && (
-                  <button
-                    className="icon-button sidebar-claude-shortcut"
-                    onClick={() => onOpenT3Code?.("direct")}
-                    disabled={busy || (!running && t3code.mode === "managed")}
-                    aria-label="原生极速直连打开 T3 Code"
-                    title="原生极速直连窗口打开 T3 Code（0 VNC 延迟）"
-                  >
-                    <Zap size={14} />
-                  </button>
-                )}
-                <button type="button" className="icon-button sidebar-claude-shortcut"
-                  onClick={() => onSettings("t3code")} aria-label="T3 Code 设置" title="T3 Code 设置">
-                  <Settings size={14} />
-                </button>
-              </div>
-            );
-          })()}
-          {magpie?.enabled && (() => {
-            const magpieDirectAvailable = isMagpieDirectAvailable(magpie);
-            const magpieUsesWorkbench = !magpieDirectAvailable || magpie.open_mode !== "direct";
-            return (
-              <div className={`sidebar-browser-row sidebar-t3code-row ${magpieActive ? "selected" : ""}`}>
-                <button
-                  className="sidebar-link"
-                  onClick={() => onOpenMagpie?.()}
-                  disabled={busy || (!running && magpie.mode === "managed") || (magpieUsesWorkbench && (!ready || !browserAvailable))}
-                  aria-current={magpieActive ? "page" : undefined}
-                  aria-label="打开 Magpie"
-                  title={magpie.running ? "打开 Magpie（运行中）" : "打开 Magpie"}
-                >
-                  <AgentIcon agentId="magpie" size={17} decorative />
-                  <span className="sidebar-t3code-label">Magpie</span>
-                  {magpie.running && <i className="sidebar-t3code-dot" aria-hidden="true" title="运行中" />}
-                </button>
-                {magpieDirectAvailable && (
-                  <button
-                    className="icon-button sidebar-claude-shortcut"
-                    onClick={() => onOpenMagpie?.("direct")}
-                    disabled={busy || (!running && magpie.mode === "managed")}
-                    aria-label="原生极速直连打开 Magpie"
-                    title="原生极速直连窗口打开 Magpie（0 VNC 延迟）"
-                  >
-                    <Zap size={14} />
-                  </button>
-                )}
-              </div>
-            );
-          })()}
-          {herdr?.enabled && (
-            <button
-              className={`sidebar-link ${herdrActive ? "selected" : ""}`}
-              onClick={() => onOpenHerdr?.()}
-              disabled={busy || !running || !herdr.installed}
-              aria-current={herdrActive ? "page" : undefined}
-              aria-label="打开 Herdr"
-              title={herdr.installed
-                ? (herdr.server_running ? `打开 Herdr 的终端选择器（${herdr.terminals_count} 个终端在运行）` : "打开 Herdr 的终端选择器")
-                : "尚未在客机中安装 Herdr，请前往设置安装"}
-            >
-              <AgentIcon agentId="herdr" size={17} decorative />
-              <span className="sidebar-t3code-label">Herdr</span>
-              {herdr.server_running ? (
-                <i className="sidebar-t3code-dot" aria-hidden="true" title="运行中" />
-              ) : null}
+          <button className={"sidebar-link" + (accountsOpen ? " selected" : "")} onClick={onAccounts} aria-current={accountsOpen ? "page" : undefined}>
+            <UsersRound size={17} /><span>账号管理</span>
+            {accountsReadyCount > 0 && <small className="sidebar-agent-count" title={`共 ${accountsReadyCount} 个就绪账号`}>{accountsReadyCount}</small>}
+          </button>
+          {integrations.map(({ id, name, active: selected, running: on, setup, disabled, open }) => (
+            <button key={id} className={"sidebar-link" + (selected ? " selected" : "")} aria-current={selected ? "page" : undefined}
+              onClick={() => setup ? onSettings(id) : open()} disabled={!setup && (busy || disabled)}
+              aria-label={(setup ? "配置 " : "打开 ") + name} title={(setup ? "配置 " : "打开 ") + name + (on ? "（运行中）" : "")}>
+              <AgentIcon agentId={id} size={17} decorative />
+              <span className="sidebar-integration-name">{name}</span>
+              {on && <i className="sidebar-running-dot" aria-hidden="true" />}
             </button>
-          )}
-          {orca?.enabled && (
-            <div className="sidebar-browser-row sidebar-t3code-row">
-              <button
-                className="sidebar-link"
-                onClick={() => orca.installed ? onOpenOrca?.() : onSettings("orca")}
-                disabled={orca.installed && (busy || !running)}
-                aria-label={orca.installed ? "在 Orca 中打开" : "配置 Orca Server"}
-                title={orca.installed
-                  ? (orca.can_auto_pair
-                      ? (orca.running ? "唤醒本机 Orca 客户端（服务端运行中）" : "启动 Orca Server 并自动连接本机 Orca 客户端")
-                      : "查看 Orca Server 配对码 / 二维码")
-                  : "尚未安装 Orca Server，请前往设置一键安装"}
-              >
-                <AgentIcon agentId="orca" size={17} decorative />
-                <span className="sidebar-t3code-label">Orca</span>
-                {orca.running && <i className="sidebar-t3code-dot" aria-hidden="true" title="运行中" />}
-              </button>
-              {orca.installed && (
-                <button
-                  className="icon-button sidebar-claude-shortcut"
-                  onClick={() => onShowOrcaPair?.()}
-                  disabled={busy || !running}
-                  aria-label="Orca 配对码与二维码"
-                  title="显示 Orca 配对码 / 手机扫码"
-                >
-                  <QrCode size={14} />
-                </button>
-              )}
-              <button type="button" className="icon-button sidebar-claude-shortcut"
-                onClick={() => onSettings("orca")} aria-label="Orca Server 设置" title="Orca Server 设置">
-                <Settings size={14} />
-              </button>
-            </div>
-          )}
-          <button className={`sidebar-link ${desktopOpen ? "selected" : ""}`} onClick={onClaudeDesktop} disabled={!running || busy} title="安装或打开 Claude Desktop"><Monitor size={17} />Claude Desktop</button>
-          <button className={`sidebar-link ${claudeScienceOpen ? "selected" : ""}`} aria-current={claudeScienceOpen ? "page" : undefined} onClick={onClaudeScience} disabled={!running} title="安装或打开 Claude Science"><FlaskConical size={17} />Claude Science</button>
+          ))}
         </div>
         <div className="sidebar-nav-group">
-          <button className={`sidebar-link ${tailscaleOpen ? "selected" : ""}`} aria-current={tailscaleOpen ? "page" : undefined} onClick={onTailscale} aria-label="打开 Tailscale"><Network size={17} />Tailscale</button>
-          {getClientContext().virtual_machines && <button className="sidebar-link" aria-haspopup="dialog" onClick={() => setShowVirtualMachines(true)}><Monitor size={17} />虚拟机</button>}
-          {ssh && <button className="sidebar-link ssh-navigation" onClick={ssh.open} aria-label="SSH 主机"><Server size={17} />SSH</button>}
-          {/* 设备: the phones and computers that connect to this computer, and the computers this one joined. They reach this computer's workbench, so only a window on this computer shows it. */}
-          {!isRemoteClient() && !isCloudWorkbench() && <button className="sidebar-link" onClick={() => onSettings("devices")}><MonitorSmartphone size={17} />设备</button>}
-          {/* 本机终端 manages this computer's ssh access, so only a window on this computer shows it. */}
-          {!isRemoteClient() && !isCloudWorkbench() && <button className="sidebar-link" onClick={() => onSettings("local-terminal")}><SquareTerminal size={17} />本机终端</button>}
-        </div>
-        <div className="sidebar-nav-group">
-          <div className={`sidebar-browser-row ${accountsOpen ? "selected" : ""}`}>
-            <button
-              className="sidebar-link"
-              onClick={onAccounts}
-              aria-current={accountsOpen ? "page" : undefined}
-              title="统一管理 Claude、Codex 及所有主流/自定义 Agent 账号"
-            >
-              <UsersRound size={17} />
-              <span>账号管理</span>
-              {accountsReadyCount > 0 && (
-                <small className="sidebar-agent-count" title={`共 ${accountsReadyCount} 个就绪账号`}>
-                  {accountsReadyCount}
-                </small>
-              )}
+          <button className="sidebar-link sidebar-more" aria-expanded={more} onClick={toggleMore}><ChevronRight size={17} />更多</button>
+          {tools.filter((tool) => more || tool.active).map(({ name, label, icon: Icon, active: selected, className = "", ...props }) => (
+            <button key={name} className={"sidebar-link" + className + (selected ? " selected" : "")} aria-current={selected ? "page" : undefined} aria-label={label} {...props}>
+              <Icon size={17} />{name}
             </button>
-            {onInstallAgents && (
-              <button
-                className="icon-button sidebar-claude-shortcut"
-                onClick={onInstallAgents}
-                aria-label="安装和管理 Agent CLI"
-                title="安装或添加更多 Agent CLI（支持自定义如 Antigravity / Grok 等）"
-              >
-                <Plus size={15} />
-              </button>
-            )}
-          </div>
+          ))}
         </div>
       </nav>
       <div className="sidebar-scroll">
@@ -563,7 +432,7 @@ export function WorkspaceSidebar({
           {updateAction}
         </div>
       </div>
-      {showVirtualMachines && <VirtualMachines onClose={() => setShowVirtualMachines(false)} />}
+      {showVirtualMachines && <Suspense fallback={null}><VirtualMachines onClose={() => setShowVirtualMachines(false)} /></Suspense>}
     </aside>
   );
 }

@@ -135,10 +135,18 @@ const openSettings = () => page.getByRole("button", { name: "设置", exact: tru
 const back = () => page.getByRole("button", { name: "返回工作台" }).click();
 const orcaCard = page.getByRole("region", { name: "Orca Server 可选服务端接入" });
 const t3Card = page.getByRole("region", { name: "T3 Code 可选集成" });
+// 集成: each tool is a row until opened, the rarely used settings are folded in it.
+const openCard = async card => {
+  if (!(await card.isVisible())) await section("集成").click();
+  const row = card.locator(".integration-summary");
+  if (await row.getAttribute("aria-expanded") !== "true") await row.click();
+  const advanced = card.locator("details.integration-advanced").filter({ has: page.getByText("高级设置", { exact: true }) });
+  if (await advanced.count() && !(await advanced.evaluate(node => node.open))) await advanced.locator("summary").click();
+};
 
 try {
   await openSettings();
-  await section("Orca Server").click();
+  await openCard(orcaCard);
   const orcaToggle = orcaCard.getByRole("switch", { name: "启用 Orca Server 服务端接入" });
   const nameInput = orcaCard.getByRole("textbox", { name: /服务器名称/ });
   const guestPort = orcaCard.getByRole("spinbutton", { name: "客机服务端口" });
@@ -200,6 +208,8 @@ try {
 
   await back();
   await page.getByRole("button", { name: "配置 Orca Server", exact: true }).click();
+  assert.equal(await orcaCard.locator(".integration-summary").getAttribute("aria-expanded"), "true", "the sidebar opens the tool's own card");
+  await openCard(orcaCard);
   assert.equal(await nameInput.inputValue(), "Lab Orca");
   assert.equal(await guestPort.inputValue(), "17040");
   assert.equal(await hostPort.inputValue(), "");
@@ -218,7 +228,7 @@ try {
   assert.equal(orca.bind_mode, "tailscale");
   assert.deepEqual(protectedActions, [], "saving must not start, pair or install Orca");
 
-  await section("T3 Code").click();
+  await openCard(t3Card);
   const t3Toggle = t3Card.getByRole("switch", { name: "启用 T3 Code 集成" });
   const t3Port = t3Card.getByRole("spinbutton", { name: "客机服务端口" });
   await t3Port.fill("14771");
@@ -228,9 +238,8 @@ try {
   await t3Card.getByText("账号绑定已保存", { exact: true }).waitFor();
   await chooseInline(t3Card.getByRole("combobox", { name: "Codex 的 T3 Code 账号绑定" }), "agent-codex");
   await t3Card.getByText("账号绑定已保存", { exact: true }).waitFor();
-  await chooseInline(t3Card.getByRole("combobox", { name: "T3 Code 默认打开方式" }), "direct");
-  await t3Card.getByText("默认打开方式已保存", { exact: true }).waitFor();
-  await t3Card.getByRole("switch", { name: /工作台极简沉浸顶栏/ }).click();
+  assert.equal(await t3Card.getByRole("combobox", { name: "T3 Code 默认打开方式" }).count(), 0, "no choice where a direct window is impossible");
+  await t3Card.getByRole("switch", { name: /隐藏浏览器栏/ }).click();
   const externalMode = t3Card.getByRole("button", { name: "接入已有实例" });
   const url = t3Card.getByRole("textbox", { name: "外部 T3 Code 地址" });
   await externalMode.click();
@@ -246,13 +255,12 @@ try {
   await t3Card.getByText("外部地址已保存", { exact: true }).waitFor();
   assert.equal(await t3Toggle.isChecked(), false);
   await section("通用").click();
-  await section("T3 Code").click();
+  await openCard(t3Card);
   assert.equal(await url.inputValue(), "https://t3.example.test/");
   assert.equal(t3.port, 14771);
   assert.equal(t3.focus_chrome, false);
   assert.equal(t3.account_bindings.claude, "default");
   assert.equal(t3.account_bindings.codex, "agent-codex");
-  assert.match(await t3Card.getByRole("combobox", { name: "T3 Code 默认打开方式" }).innerText(), /原生极速直连窗口/);
   await t3Toggle.click();
   await t3Card.getByText("外部地址已保存并接入", { exact: true }).waitFor();
   assert.equal(t3.enabled, true);
@@ -273,6 +281,7 @@ try {
   assert.equal(await catalogCard.getByRole("combobox", { name: "默认安装渠道" }).innerText(), "脚本");
 
   const magpieCard = page.getByRole("region", { name: "Magpie 模型路由与本地网关" });
+  await openCard(magpieCard);
   await magpieCard.getByRole("spinbutton", { name: "Magpie Web 端口" }).fill("4491");
   await magpieCard.getByRole("button", { name: "保存端口", exact: true }).click();
   await magpieCard.getByText("Web 服务端口已保存", { exact: true }).waitFor();
@@ -287,11 +296,13 @@ try {
   assert.equal(magpie.port, 4491);
   assert.equal(magpie.gateway_only, true);
   const herdrCard = page.getByRole("region", { name: "Herdr 持久终端" });
+  await openCard(herdrCard);
   const takeover = herdrCard.getByRole("switch", { name: /新建终端都放进 Herdr/ });
   await takeover.click();
   await herdrCard.getByText("新终端恢复直连", { exact: true }).waitFor();
   await section("通用").click();
-  await section("Agent CLI").click();
+  await openCard(magpieCard);
+  await openCard(herdrCard);
   assert.equal(await magpieUrl.inputValue(), "https://magpie.example.test/");
   assert.equal(await takeover.isChecked(), false);
   assert.equal(herdr.enabled, false);
@@ -317,8 +328,8 @@ try {
   await native.getByText(/用 Ghostty 打开/).waitFor();
   assert.equal(await clipboard.isChecked(), false);
 
-  await section("T3 Code").click();
-  await section("Orca Server").click();
+  await openCard(t3Card);
+  await openCard(orcaCard);
   Object.assign(state.status, { vm_running: true, ready: true });
   await chooseInline(orcaCard.getByRole("combobox", { name: "登记 Codex 账号到 Orca" }), "native-codex");
   const register = orcaCard.getByRole("button", { name: "登记到 Orca", exact: true });
@@ -337,8 +348,8 @@ try {
   const watched = orcaCard.getByRole("list", { name: "已登记的客机 Orca 工作区" });
   await watched.getByText(recoveryWorkspace).waitFor();
   assert.match(await watched.innerText(), /已核实 1 \/ 已发现 1/);
-  await section("T3 Code").click();
-  await section("Orca Server").click();
+  await section("通用").click();
+  await openCard(orcaCard);
   await orcaCard.getByText("客机 Orca 会话恢复", { exact: true }).click();
   await watched.getByRole("button", { name: "停止跟踪" }).click();
   await watched.waitFor({ state: "hidden" });
@@ -346,7 +357,7 @@ try {
     { action: "register", runtime: "independent", workspace: recoveryWorkspace },
     { action: "unregister", runtime: "independent", runtime_id: "fixture-runtime", workspace: recoveryWorkspace },
   ]);
-  await section("T3 Code").click();
+  await openCard(t3Card);
   await url.fill("https://draft.example.test");
   const switched = page.waitForEvent("load");
   context.connection_id = "fixture-b";
@@ -354,11 +365,11 @@ try {
   Object.assign(state.status, { guest_system: "windows-11" });
   await switched;
   await openSettings();
-  await section("Orca Server").click();
+  await openCard(orcaCard);
   await orcaCard.getByText(/Windows 原生客机暂不支持托管 Orca Server/).waitFor();
   assert.equal(await orcaToggle.isDisabled(), true);
   assert.equal(await nameInput.count(), 0);
-  await section("T3 Code").click();
+  await openCard(t3Card);
   await url.waitFor();
   assert.equal(await url.inputValue(), "");
   assert.equal(await t3Card.getByRole("button", { name: /客机内置托管/ }).isDisabled(), true);

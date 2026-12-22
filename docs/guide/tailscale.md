@@ -8,9 +8,9 @@ keywords: Tailscale tailnet 设备 私网 SSH Web TCP 代理
 
 ## 登录并加入私网
 
-工作台左侧「浏览器」下方的「Tailscale」，用于将当前 Super Cage 环境作为一台独立设备加入你的 Tailscale 网络。登录状态保存在客机磁盘中，切换工作台页面后仍保持连接。本机、手机或服务器也需要安装 Tailscale，并加入同一网络。
+工作台左侧「更多」里的「Tailscale」，用于将当前 Super Cage 环境作为一台独立设备加入你的 Tailscale 网络。登录状态保存在客机磁盘中，切换工作台页面后仍保持连接。本机、手机或服务器也需要安装 Tailscale，并加入同一网络。
 
-启动 Super Cage 环境，点击左侧「Tailscale」，在工作台主区域选择「连接并登录」。Super Cage 会切换到内置浏览器，打开 Tailscale 官方授权页。授权完成后会自动回到设备清单。若浏览器询问是否打开应用，确认即可返回当前环境的 Tailscale 页面。你也可以随时点击左侧「Tailscale」查看进度。连接成功后，可看到当前账号、网络名称、Super Cage 的私网地址与设备清单。网络要求设备审批时，面板显示「等待管理员批准」，由网络管理员在 Tailscale 管理台批准 Super Cage 后即可继续。
+启动 Super Cage 环境，在左侧展开「更多」并点击「Tailscale」，在工作台主区域选择「连接并登录」。Super Cage 会切换到内置浏览器，打开 Tailscale 官方授权页。授权完成后会自动回到设备清单。若浏览器询问是否打开应用，确认即可返回当前环境的 Tailscale 页面。你也可以随时点击左侧「Tailscale」查看进度。连接成功后，可看到当前账号、网络名称、Super Cage 的私网地址与设备清单。网络要求设备审批时，面板显示「等待管理员批准」，由网络管理员在 Tailscale 管理台批准 Super Cage 后即可继续。
 
 Google 登录若提示“此浏览器或应用可能不安全”，先更新 Super Cage 与环境组件，停止并重新启动环境，再回到 Tailscale 面板点击「重新发起登录」。浏览器启动设置需要重启环境才能生效，请从新授权页继续操作。网页登录状态和设备身份保存在原有个人数据中。
 

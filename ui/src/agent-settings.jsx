@@ -15,8 +15,6 @@ import {
 import { AgentIcon } from "./agent-icon";
 import { agentInstallSource, agentPackageProblem } from "./agent-accounts-state.mjs";
 import { InlineSelect } from "./inline-select";
-import { MagpieSettingsCard } from "./magpie-panel";
-import { HerdrSettingsCard } from "./herdr-panel";
 import "./agent-settings.css";
 
 const CATEGORY_LABELS = {
@@ -354,17 +352,10 @@ function AgentConfigEditor({ entry, busy, envReady, onSave, onDraftChange, onPac
 
 export function AgentSettings({
   store,
-  magpie,
-  herdr,
   status,
   onConfirm,
   onOpenAccounts,
   onLaunchAgent,
-  onOpenT3CodeSettings,
-  onOpenMagpie,
-  onOpenMagpieTUI,
-  onOpenHerdr,
-  onOpenOrcaSettings,
   onSavedClaudeCommand,
   onDirty,
 }) {
@@ -376,7 +367,6 @@ export function AgentSettings({
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [customForm, setCustomForm] = useState(emptyCustomForm);
   const [savedCustomForm, setSavedCustomForm] = useState(emptyCustomForm);
-  const [magpieDirty, setMagpieDirty] = useState(false);
   const [actionError, setActionError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -389,7 +379,7 @@ export function AgentSettings({
     setDirtyEditors(previous => previous[id] === dirty ? previous : { ...previous, [id]: dirty });
   }, []);
   const customDirty = showCustomForm && JSON.stringify(customForm) !== JSON.stringify(savedCustomForm);
-  const dirty = magpieDirty || customDirty || Object.values(dirtyEditors).some(Boolean);
+  const dirty = customDirty || Object.values(dirtyEditors).some(Boolean);
   useEffect(() => { onDirty?.(dirty); }, [onDirty, dirty]);
   useEffect(() => () => onDirty?.(false), [onDirty]);
   const toggleConfig = async (id) => {
@@ -409,6 +399,7 @@ export function AgentSettings({
   const catalog = useMemo(() => {
     const q = query.trim().toLowerCase();
     return store.agents.filter((entry) => {
+      if (entry.spec.id === "claude" || entry.runtime?.installed) return false;
       if (category !== "all" && entry.spec.category !== category) return false;
       if (!q) return true;
       const hay = `${entry.spec.id} ${entry.spec.name} ${entry.spec.short_name} ${entry.spec.description} ${entry.spec.binary}`.toLowerCase();
@@ -602,10 +593,8 @@ export function AgentSettings({
     <div className="agent-settings">
       <div className="agent-settings-header">
         <div className="section-title">
-          <h3>Agent CLI 与官方渠道</h3>
-          <p>
-            通过各家官方安装渠道一键安装主流 Agent CLI，或适配自定义 CLI。安装完成后即刻获得专属终端优化与智能多账号调度管理。
-          </p>
+          <h3>Agent CLI</h3>
+          <p>从各家官方渠道安装、更新和配置客机里的 Agent CLI。</p>
         </div>
         <button
           type="button"
@@ -636,50 +625,23 @@ export function AgentSettings({
         </div>
       )}
 
-      {vmRunning && Object.keys(store.prerequisites || {}).length > 0 && (
+      {vmRunning && prereqOrder.some(([key]) => store.prerequisites?.[key] && !store.prerequisites[key].available) && (
         <div className="agent-prereq-strip" aria-label="环境基础运行时">
           <span className="agent-prereq-label">客机运行时：</span>
           {prereqOrder.map(([key, label]) => {
             const state = store.prerequisites[key];
-            if (!state) return null;
+            if (!state || state.available) return null;
             return (
               <span key={key} className="agent-prereq-chip" data-ok={state.available}>
-                {label}
-                {state.available && state.version ? ` ${state.version}` : state.available ? " 就绪" : " 未安装"}
+                {label} 未安装
               </span>
             );
           })}
         </div>
       )}
 
-      {(onOpenOrcaSettings || onOpenT3CodeSettings) && <div className="t3code-quick-actions">
-        {onOpenOrcaSettings && <button type="button" onClick={onOpenOrcaSettings}>Orca Server 设置</button>}
-        {onOpenT3CodeSettings && <button type="button" onClick={onOpenT3CodeSettings}>T3 Code 设置</button>}
-      </div>}
-
-      {magpie && (
-        <MagpieSettingsCard
-          store={magpie}
-          status={status}
-          onConfirm={onConfirm}
-          onOpenMagpie={onOpenMagpie}
-          onOpenMagpieTUI={onOpenMagpieTUI}
-          onDirty={setMagpieDirty}
-        />
-      )}
-
-      {herdr && (
-        <HerdrSettingsCard
-          store={herdr}
-          status={status}
-          onConfirm={onConfirm}
-          onOpenHerdr={onOpenHerdr}
-        />
-      )}
-
       <div className="agent-section-heading">
-        <h4>已安装与就绪 ({installed.length})</h4>
-        <small>每个已安装的 Agent 均已自动接入专属终端与独立账号调度池</small>
+        <h4>已安装</h4>
       </div>
 
       <div className="agent-installed-list">
@@ -697,11 +659,6 @@ export function AgentSettings({
                   <div className="agent-card-title">
                     <strong>{spec.name}</strong>
                     {runtime?.version && <span className="agent-pill">v{runtime.version.replace(/^v/i, "")}</span>}
-                    {runtime?.installed ? (
-                      <span className="agent-pill agent-pill--ok">已安装</span>
-                    ) : spec.id === "claude" ? (
-                      <span className="agent-pill">内置核心</span>
-                    ) : null}
                     {isCustom && <span className="agent-pill">自定义</span>}
                     {source.local && <span className="agent-pill" title={`sha256 ${source.sha}`}>{source.label}</span>}
                     {accounts?.total > 0 && (
@@ -715,11 +672,11 @@ export function AgentSettings({
                     )}
                   </div>
                   <p className="agent-card-desc">{spec.description}</p>
-                  <div className="agent-card-meta">
+                  {openCfg && <div className="agent-card-meta">
                     <span>隔离：{ISOLATION_LABELS[spec.isolation?.mode] || spec.isolation?.mode}</span>
                     {runtime?.binary_path && <span>路径：<code>{runtime.binary_path}</code></span>}
                     <span>认证：{(spec.auth?.methods || []).map((m) => AUTH_LABELS[m] || m).join(" / ")}</span>
-                  </div>
+                  </div>}
                 </div>
               </div>
 
@@ -758,6 +715,9 @@ export function AgentSettings({
                     更新到新版
                   </button>
                 )}
+                {source.local && <button type="button" disabled={!envReady || busy} onClick={() => startInstall(entry)}>
+                  <RefreshCw size={14} />重装本地包
+                </button>}
                 {spec.id !== "claude" && runtime?.installed && (
                   <button
                     type="button"
@@ -802,7 +762,7 @@ export function AgentSettings({
       </div>
 
       <div className="agent-section-heading">
-        <h4>官方渠道目录与一键安装</h4>
+        <h4>可安装</h4>
         <button
           type="button"
           onClick={() => {
@@ -821,7 +781,7 @@ export function AgentSettings({
         <form className="agent-custom-form" onSubmit={submitCustom}>
           <h5>{customForm.editing ? `编辑自定义 Agent：${customForm.id}` : "适配自定义 Agent CLI"}</h5>
           <p className="field-help" style={{ margin: 0 }}>
-            任何符合标准终端交互与环境变量隔离的 Agent CLI 均可零代码接入 Cage 的官方渠道安装、独立隔离目录、OAuth 隐私登录与多账号智能调度。
+            填写安装方式和启动命令，就能像内置的 Agent CLI 一样安装、登录和分配账号。
           </p>
           <div className="agent-custom-form-grid">
             <label>
@@ -1097,7 +1057,6 @@ export function AgentSettings({
           const { spec, runtime } = entry;
           const channels = spec.channels || [];
           const activeChannel = channelFor(entry);
-          const isInstalled = spec.id === "claude" || Boolean(runtime?.installed);
           const isCustom = !spec.built_in;
           const source = agentInstallSource(runtime);
           return (
@@ -1107,22 +1066,15 @@ export function AgentSettings({
                 <div className="agent-card-info">
                   <div className="agent-card-title">
                     <strong>{spec.name}</strong>
-                    {isInstalled && <span className="agent-pill agent-pill--ok">已安装</span>}
                     {isCustom && <span className="agent-pill">自定义</span>}
                     {source.local && <span className="agent-pill" title={`sha256 ${source.sha}`}>{source.label}</span>}
-                    {runtime?.version && <span className="agent-pill">v{runtime.version.replace(/^v/i, "")}</span>}
                   </div>
                   <p className="agent-card-desc">{spec.description}</p>
-                  <div className="agent-card-meta">
-                    {(spec.auth?.methods || []).map((m) => (
-                      <span key={m}>{AUTH_LABELS[m] || m}</span>
-                    ))}
-                  </div>
                 </div>
               </div>
 
               <div className="agent-card-actions">
-                {spec.id !== "claude" && channels.length > 1 && !source.local && (
+                {channels.length > 1 && !source.local && (
                   <div className="agent-channel-select">
                     <InlineSelect
                       aria-label={`${spec.name} 安装渠道`}
@@ -1137,42 +1089,21 @@ export function AgentSettings({
                     </InlineSelect>
                   </div>
                 )}
-                {spec.id === "claude" ? (
-                  <button type="button" onClick={() => onOpenAccounts?.("claude")}>
-                    <UsersRound size={14} />
-                    管理账号
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={isInstalled ? "" : "primary"}
-                    disabled={!envReady || busy || !activeChannel}
-                    onClick={() => startInstall(entry)}
-                  >
-                    {isInstalled ? <RefreshCw size={14} /> : <Download size={14} />}
-                    {source.local ? "重装本地包" : isInstalled ? "更新 / 重装" : "一键官方安装"}
-                  </button>
-                )}
-                {!isInstalled && source.local && !expandedConfig[spec.id] && (
+                <button type="button" className="primary" disabled={!envReady || busy || !activeChannel} onClick={() => startInstall(entry)}>
+                  <Download size={14} />
+                  {source.local ? "重装本地包" : "一键官方安装"}
+                </button>
+                {source.local && !expandedConfig[spec.id] && (
                   // A pin whose program is gone: the guest takes the pinned file or
                   // 恢复官方源, nothing else (the open settings show it in 安装来源).
                   <button type="button" disabled={!envReady || busy} onClick={() => restoreOfficial(entry)}>
                     恢复官方源
                   </button>
                 )}
-                {isInstalled && spec.id !== "claude" && (
-                  <button type="button" onClick={() => onOpenAccounts?.(spec.id)}>
-                    <UsersRound size={14} />
-                    账号管理
-                  </button>
-                )}
-                {!isInstalled && (
-                  <button type="button" aria-expanded={Boolean(expandedConfig[spec.id])}
-                    onClick={() => void toggleConfig(spec.id)}>
-                    <SlidersHorizontal size={14} />
-                    {expandedConfig[spec.id] ? "收起终端设置" : "终端优化与启动设置"}
-                  </button>
-                )}
+                <button type="button" aria-expanded={Boolean(expandedConfig[spec.id])} onClick={() => void toggleConfig(spec.id)}>
+                  <SlidersHorizontal size={14} />
+                  {expandedConfig[spec.id] ? "收起终端设置" : "终端优化与启动设置"}
+                </button>
                 {isCustom && (
                   <>
                     <button type="button" onClick={() => editCustom(spec)}>
@@ -1190,7 +1121,7 @@ export function AgentSettings({
                   </>
                 )}
               </div>
-              {!isInstalled && expandedConfig[spec.id] && (
+              {expandedConfig[spec.id] && (
                 <AgentConfigEditor entry={entry} busy={busy} envReady={envReady} onSave={saveConfig} onDraftChange={markEditorDirty}
                   onPackage={installPackage} onRestore={restoreOfficial} />
               )}
@@ -1198,6 +1129,7 @@ export function AgentSettings({
           );
         })}
       </div>
+      {!catalog.length && <p className="field-help">{query || category !== "all" ? "没有匹配的 Agent CLI。" : "目录中的 Agent CLI 都已安装。"}</p>}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { Suspense, lazy, useMemo } from "react";
 import {
   FileCode2,
   FolderOpen,
@@ -11,9 +11,6 @@ import {
 import { useAccount } from "./account";
 import { Drawing, EmptyState } from "./drawings";
 import { EnvironmentShield } from "./environment-shield";
-import { GuestSystemPicker } from "./guest-system-picker";
-import { MacOSLogin } from "./macos-login";
-import { ProjectRecovery } from "./project-recovery";
 import { ProviderMark } from "./provider-mark";
 import { NetworkExplanation, networkTone } from "./network-explanation";
 import { explanationView } from "./safety-state.mjs";
@@ -25,7 +22,17 @@ import { greeting, relativeDay } from "./local-time.mjs";
 import { newestFirst, projectRows as groupProjects } from "./session-order.mjs";
 import { projectName } from "./workspace-state.mjs";
 
-const RECENT_LIMIT = 5;
+// Only some guests, or a computer still choosing one, need these.
+// Each loads on its own, with the rest of the page already there.
+const onDemand = (load, name) => {
+  const View = lazy(() => load().then((module) => ({ default: module[name] })));
+  return (props) => <Suspense fallback={null}><View {...props} /></Suspense>;
+};
+const GuestSystemPicker = onDemand(() => import("./guest-system-picker"), "GuestSystemPicker");
+const MacOSLogin = onDemand(() => import("./macos-login"), "MacOSLogin");
+const ProjectRecovery = onDemand(() => import("./project-recovery"), "ProjectRecovery");
+
+const RECENT_LIMIT = 6;
 
 const dayFormat = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 export function relativeTime(value, now = Date.now()) {
@@ -46,7 +53,7 @@ export function WorkbenchHome({
   projectsAvailable, macGuest, editorAvailable, contentWorkspace, groups, projects, sessions, tabs,
   openingSession, onSessionOpen, onSettings, onDetails, onStop, onRetrySetup, onPrimary, primaryDisabled,
   onNewTerminal, onNewTerminalHere, onEditor, onOpenProject, terminalMenuAt,
-  sessionOpenError, canRecheck, onRechecked, onNetworkDetails, onResources,
+  showProjects, sessionOpenError, canRecheck, onRechecked, onNetworkDetails, onResources,
 }) {
   const { account } = useAccount();
   const hour = new Date().getHours();
@@ -74,11 +81,15 @@ export function WorkbenchHome({
       : "正在准备 Super Cage 环境"
     : running ? !status.ready ? "Super Cage 环境正在连接" : network.mode === "closed" ? "Super Cage 环境已就绪 · 外网暂停" : "Super Cage 环境已就绪"
     : setupProxy ? "为 Claude 准备独立工作区" : "先启动 Super Cage 环境";
+  // The server's explanation of a closed or uncertain gate (calm unless the
+  // user must act); an older server sends none and the card stays as it was.
+  const gateTone = running && !busy ? networkTone(network) : "";
+  // Ready with the network open needs no words: the status bar has the details.
+  const online = ready && !busy && network.mode === "open", calm = online && !gateTone;
   const subtitle = busy ? status.job.message
+    : online ? ""
     : running ? !status.ready
       ? status.environment_update_error || "浏览器连接尚未就绪，可以恢复连接或继续使用终端。"
-      : network.mode === "open"
-        ? status.guest_system === "windows-remote" ? "环境已连接，网络检查通过。可以浏览网页或使用隔离 PowerShell。" : "环境已连接，网络检查通过。可以浏览网页或打开本地项目。"
         : `${network.label}。终端与${status.guest_system === "windows-remote" ? "隔离工作目录" : "本地文件"}仍可使用。`
     : setupProxy ? "先连接你的代理，再启动浏览器、终端和编辑器。无需安装额外的代理软件。"
     : "准备独立的浏览器和终端，完成网络检查后开始工作。";
@@ -89,9 +100,6 @@ export function WorkbenchHome({
       : guestSystem?.activate ? "打开工作台" : guestSystem?.pending ? "继续安装"
       : guestSystem && guestSystem.guest_system !== "debian-13" ? "安装客户机" : "启动 Super Cage 环境"
     : !status.ready ? "恢复浏览器" : !workspace && projectsAvailable ? "打开项目" : "新建终端";
-  // The server's explanation of a closed or uncertain gate (calm unless the
-  // user must act); an older server sends none and the card stays as it was.
-  const gateTone = running && !busy ? networkTone(network) : "";
   // Named as in the status bar once the gate explains itself.
   const statusLabel = busy ? runtimeLabel : running ? gateTone && explanationView(network.explanation)?.label || network.label
     : setupProxy ? "等待配置代理" : "环境已停止";
@@ -108,7 +116,7 @@ export function WorkbenchHome({
           <Drawing name="squiggle" className="home-underline" />
         </header>
 
-        <section className={"home-environment" + (stopped ? " nudge-card" : "") + (ready ? " is-ready" : "")} aria-labelledby="home-environment-title">
+        <section className={"home-environment" + (stopped ? " nudge-card" : "") + (ready ? " is-ready" : "") + (calm ? " is-calm" : "")} aria-labelledby="home-environment-title">
           {art && <Drawing name={art} className="home-environment-art" />}
           <div className="home-environment-body">
             <div className="home-environment-title">
@@ -126,14 +134,13 @@ export function WorkbenchHome({
               <SetupProgress job={status.job} onDetails={onDetails} onStop={onStop} onRetry={onRetrySetup}
                 disconnected={Boolean(connectionError)} />
             ) : <>
-              <p className="welcome-subtitle"><SafetyMessage message={subtitle} /></p>
+              {subtitle && <p className="welcome-subtitle"><SafetyMessage message={subtitle} /></p>}
               {gateTone && <NetworkExplanation compact explanation={network.explanation} canRecheck={canRecheck}
                 onRechecked={onRechecked} onDetails={onNetworkDetails} onResources={onResources} />}
-              <p className="home-environment-meta">
-                Super Cage 隔离环境 · {running ? runtimeLabel
-                  : setupProxy ? "自备代理订阅、YAML 配置或节点"
+              {!running && <p className="home-environment-meta">
+                {setupProxy ? "自备代理订阅、YAML 配置或节点"
                   : nativeGuestLabel ? `${nativeGuestLabel} 客机已安装` : "代理已配置，首次启动会下载开发环境"}
-              </p>
+              </p>}
               {!running && !nativeGuestLabel && (
                 <ol className="onboarding-steps" aria-label="开始使用 Super Cage">
                   {["配置代理", "启动环境", "开始工作"].map((label, index) => (
@@ -149,10 +156,10 @@ export function WorkbenchHome({
               {!running && !nativeGuestLabel && status.local_vm_storage && !isRemoteClient() &&
                 <button className="storage-entry text-button" disabled={busy} onClick={() => onSettings("project")}>选择环境存储位置</button>}
               <div className="start-project-footer">
-                <span className="home-status">
+                <span className="home-status">{!calm && <>
                   <i className={`status-dot ${gateTone && gateTone !== "alarm" ? "network-" + gateTone : network.mode}`} />
                   {statusLabel}
-                </span>
+                </>}</span>
                 {terminalShortcut && (
                   <button className="home-secondary" onClick={onNewTerminalHere} data-terminal-location="shortcuts"
                     aria-haspopup="menu" disabled={busy}>
@@ -222,7 +229,7 @@ export function WorkbenchHome({
         )}
 
         {ready && (
-          <div className="home-lists">
+          <div className={"home-lists" + (showProjects ? "" : " single")}>
             <div className="home-section">
               <h2 className="section-label">最近会话</h2>
               {recent.length ? (
@@ -264,7 +271,7 @@ export function WorkbenchHome({
                 </EmptyState>
               )}
             </div>
-            <div className="home-section">
+            {showProjects && <div className="home-section">
               <h2 className="section-label">项目</h2>
               <ul className="list home-projects">
                 {projectRows.map((project) => (
@@ -296,10 +303,10 @@ export function WorkbenchHome({
               {projectsAvailable && (
                 <button className="text-button home-add-project" disabled={busy} onClick={() => onOpenProject("")}>打开其他文件夹…</button>
               )}
-            </div>
+            </div>}
           </div>
         )}
-        {ready && (
+        {ready && !recent.length && (
           <p className="welcome-hint">
             {status.guest_system === "windows-remote" ? "PowerShell 和浏览器无需 Claude 登录。只有使用 Claude 时才需要登录账户。" : <>打开项目后，在终端输入 <code>claude</code>，按提示登录你的账户。</>}
             {" "}

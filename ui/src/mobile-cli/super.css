@@ -37,8 +37,6 @@ body { background: var(--paper); -webkit-font-smoothing: antialiased; }
 .env-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 6px; vertical-align: middle; background: var(--muted); }
 .env-dot.ok { background: var(--green); } .env-dot.busy, .env-dot.warn { background: var(--clay); } .env-dot.off { background: var(--muted); opacity: .6; }
 .provider-badge { display: inline-flex; align-items: center; padding: 0 6px; height: 18px; border-radius: 6px; font-size: 11px; font-weight: 650; letter-spacing: .02em; background: var(--ink); color: var(--paper); margin-right: 6px; flex: none; }
-.page-head { margin: 6px 2px 18px; }
-.page-head h1 { margin-bottom: 4px; }
 .empty-art { display: grid; justify-items: center; gap: 10px; padding: 34px 16px; color: var(--muted); text-align: center; font-size: 14px; }
 .empty-art.small { padding: 22px 12px; }
 .empty-doodle { width: 132px; color: var(--ink); opacity: .9; }

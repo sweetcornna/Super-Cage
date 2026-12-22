@@ -9,7 +9,7 @@ keywords: Desktop Chat Code Cowork 画质 缩放 安装 显示大小 上传
 
 Claude Desktop 运行在所选客机中，使用对应系统的官方应用：macOS 客机使用 Mac 版，Windows 客机使用 Windows 版，Debian 环境使用 Linux 版。工作台统一提供安装、打开、显示和关闭入口，应用数据留在客机里。系统与主机的对应关系见[选择客机系统](guest-systems.md)。
 
-在侧栏点击“Claude Desktop”，首次选择“下载并安装”。先启动环境并确认代理可用，Super Cage 从 Anthropic 官方源安装；下载失败可查看进度并重试。安装维护下载可在业务外网尚未放行时进行，应用内联网仍需要关键检查通过。
+在侧栏展开“更多”，点击“Claude Desktop”，首次选择“下载并安装”。先启动环境并确认代理可用，Super Cage 从 Anthropic 官方源安装；下载失败可查看进度并重试。安装维护下载可在业务外网尚未放行时进行，应用内联网仍需要关键检查通过。
 
 首次登录在 Super Cage 内完成，不导入主机上的 Desktop 账号。登录和外部网页会在 Super Cage 浏览器打开，回调完成后返回 Desktop。若仍停留在浏览器，可回到侧栏应用入口查看。
 

@@ -155,20 +155,6 @@
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
 }
-.sidebar-t3code-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sidebar-t3code-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--success);
-  flex: none;
-  margin-left: auto;
-}
 .terminal-herdr-chip {
   display: inline-flex;
   align-items: center;
