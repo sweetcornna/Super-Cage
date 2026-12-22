@@ -73,7 +73,7 @@ func TestLocationFallbackUsesMeasuredIP(t *testing.T) {
 					return nil, errors.New("unexpected host")
 				}
 			})}
-			loc, err := lookupLocation(context.Background(), client, net.ParseIP("8.8.8.8"))
+			loc, err := lookupLocation(context.Background(), client, net.ParseIP("8.8.8.8"), true)
 			if err != nil || loc.IP != "8.8.8.8" || loc.CountryCode != "US" || loc.RegionCode != "CA" || loc.Timezone != "America/Los_Angeles" || loc.SuggestedLocale != "en_US.UTF-8" || loc.CheckedAt.IsZero() {
 				t.Fatalf("fallback location: %+v, %v", loc, err)
 			}
@@ -85,7 +85,7 @@ func TestLocationFallbackUsesMeasuredIP(t *testing.T) {
 }
 
 func TestLocationFallbackStaysOnConfiguredProxy(t *testing.T) {
-	wantTargets := []string{"ipwho.is:443", "api.ip.sb:443", "ipwhois.app:443", "get.geojs.io:443", "ipapi.co:443"}
+	wantTargets := []string{"ipwho.is:443", "speed.cloudflare.com:443", "api.ip.sb:443", "ipwhois.app:443", "get.geojs.io:443", "ipapi.co:443"}
 	targets := make(chan string, len(wantTargets))
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
@@ -149,7 +149,7 @@ func TestLocationExtendedFallbacks(t *testing.T) {
 				}
 				return nil, errors.New("blocked")
 			})}
-			loc, err := lookupLocation(context.Background(), client, net.ParseIP("8.8.8.8"))
+			loc, err := lookupLocation(context.Background(), client, net.ParseIP("8.8.8.8"), true)
 			if err != nil || loc.IP != "8.8.8.8" || loc.Country != "United States" || loc.CountryCode != "US" || loc.Timezone == "" {
 				t.Fatalf("%s lookup failed: %+v, err=%v", tc.name, loc, err)
 			}
@@ -164,7 +164,7 @@ func TestSuccessfulPrimaryLocationDoesNotQueryBackup(t *testing.T) {
 		}
 		return locationResponse(200, primaryLocationJSON), nil
 	})}
-	if _, err := lookupLocation(context.Background(), client, net.ParseIP("8.8.8.8")); err != nil {
+	if _, err := lookupLocation(context.Background(), client, net.ParseIP("8.8.8.8"), true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -183,7 +183,7 @@ func TestLocationRejectsInvalidBackupAndKeepsErrorsPrivate(t *testing.T) {
 			}
 			return locationResponse(200, body), nil
 		})}
-		loc, err := lookupLocation(context.Background(), client, net.ParseIP("8.8.8.8"))
+		loc, err := lookupLocation(context.Background(), client, net.ParseIP("8.8.8.8"), true)
 		if err == nil || loc != (Location{}) || strings.Contains(err.Error(), "private-secret") || !strings.Contains(err.Error(), "位置查询均失败") {
 			t.Fatalf("invalid backup accepted or error leaked: %+v, %v", loc, err)
 		}
@@ -199,7 +199,7 @@ func TestLocationCancellationStopsFallback(t *testing.T) {
 		cancel()
 		return nil, context.Canceled
 	})}
-	_, err := lookupLocation(ctx, client, net.ParseIP("8.8.8.8"))
+	_, err := lookupLocation(ctx, client, net.ParseIP("8.8.8.8"), true)
 	if !errors.Is(err, context.Canceled) || calls != 1 {
 		t.Fatal("canceled lookup continued to fallback", calls, err)
 	}
@@ -298,11 +298,29 @@ func TestLocationProvidersLiveIntegration(t *testing.T) {
 				}
 				return transport.RoundTrip(r)
 			})
-			if _, err := lookupLocation(context.Background(), &only, net.ParseIP("8.8.8.8")); err != nil {
+			if _, err := lookupLocation(context.Background(), &only, net.ParseIP("8.8.8.8"), true); err != nil {
 				t.Fatal(err)
 			}
 		})
 	}
+	t.Run("speed.cloudflare.com", func(t *testing.T) {
+		// It locates the exit itself, so it is asked about the measured address.
+		ip, err := cage.ProbeExitIP(context.Background(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		only := *client
+		only.Transport = browserTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "speed.cloudflare.com" {
+				return nil, errors.New("only testing speed.cloudflare.com")
+			}
+			return transport.RoundTrip(r)
+		})
+		loc, err := lookupLocation(context.Background(), &only, net.ParseIP(ip), false)
+		if err != nil || loc.CountryCode == "" || loc.Timezone == "" {
+			t.Fatal("blocked lookup sites left the exit without a location", err)
+		}
+	})
 	t.Run("forced primary failure", func(t *testing.T) {
 		fallbackClient := *client
 		fallbackClient.Transport = browserTransport(func(r *http.Request) (*http.Response, error) {
@@ -311,7 +329,7 @@ func TestLocationProvidersLiveIntegration(t *testing.T) {
 			}
 			return transport.RoundTrip(r)
 		})
-		if _, err := lookupLocation(context.Background(), &fallbackClient, net.ParseIP("8.8.8.8")); err != nil {
+		if _, err := lookupLocation(context.Background(), &fallbackClient, net.ParseIP("8.8.8.8"), true); err != nil {
 			t.Fatal("real backup through selected proxy failed", err)
 		}
 	})

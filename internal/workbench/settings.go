@@ -313,5 +313,5 @@ func probeLocationForIP(ctx context.Context, c cage.Config, ip string) (Location
 	transport := &http.Transport{Proxy: nil, DialContext: e.DialContext, ForceAttemptHTTP2: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
-	return lookupLocation(ctx, client, address)
+	return lookupLocation(ctx, client, address, c.ExitPolicy.NeedsRegion())
 }

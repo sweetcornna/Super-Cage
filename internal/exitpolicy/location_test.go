@@ -62,7 +62,7 @@ func TestLocationTimeouts(t *testing.T) {
 					<-r.Context().Done()
 					return nil, r.Context().Err()
 				})}
-				loc, err := Lookup(ctx, client, net.ParseIP("8.8.8.8"))
+				loc, err := Lookup(ctx, client, net.ParseIP("8.8.8.8"), true)
 				wantHosts := []string{"ipwho.is", "api.ip.sb", "ipwhois.app", "get.geojs.io", "ipapi.co"}
 				if !slices.Equal(hosts, wantHosts[:tc.wantCalls]) {
 					t.Fatalf("unexpected fallback requests: %v", hosts)
@@ -116,7 +116,7 @@ func TestLocationRequestsDoNotSendProjectIdentity(t *testing.T) {
 		forward.URL.Scheme, forward.URL.Host = endpoint.Scheme, endpoint.Host
 		return transport.RoundTrip(forward)
 	})}
-	if _, err := Lookup(context.Background(), client, net.ParseIP("8.8.8.8")); err != nil {
+	if _, err := Lookup(context.Background(), client, net.ParseIP("8.8.8.8"), true); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
@@ -136,6 +136,77 @@ func TestLocationRequestsDoNotSendProjectIdentity(t *testing.T) {
 			}
 		default:
 			t.Fatal("provider did not receive request", want)
+		}
+	}
+}
+
+// An exit that blocks every IP lookup site still gets its country and timezone
+// from Cloudflare, right after the first provider.
+func TestLocationCloudflareFallback(t *testing.T) {
+	answer := func(ip, country, timezone string) http.Header {
+		h := http.Header{}
+		h.Set("cf-meta-ip", ip)
+		h.Set("country", country)
+		h.Set("city", "Mountain View")
+		h.Set("timezone", timezone)
+		return h
+	}
+	for _, tc := range []struct {
+		name       string
+		header     http.Header
+		needRegion bool
+		wantHosts  []string
+		want       Location
+	}{
+		{name: "lookup sites blocked", header: answer("8.8.8.8", "US", "America/Los_Angeles"),
+			wantHosts: []string{"ipwho.is", "speed.cloudflare.com"},
+			want:      Location{IP: "8.8.8.8", Country: "US", CountryCode: "US", City: "Mountain View", Timezone: "America/Los_Angeles"}},
+		{name: "prefixed names", header: http.Header{"Cf-Meta-Ip": {"8.8.8.8"}, "Cf-Meta-Country": {"US"}, "Cf-Meta-Timezone": {"America/Los_Angeles"}},
+			wantHosts: []string{"ipwho.is", "speed.cloudflare.com"},
+			want:      Location{IP: "8.8.8.8", Country: "US", CountryCode: "US", Timezone: "America/Los_Angeles"}},
+		{name: "rule needs a region", header: answer("8.8.8.8", "US", "America/Los_Angeles"), needRegion: true,
+			wantHosts: []string{"ipwho.is", "api.ip.sb", "ipwhois.app", "get.geojs.io", "ipapi.co"}},
+		{name: "another exit address", header: answer("9.9.9.9", "US", "America/Los_Angeles")},
+		{name: "no headers", header: http.Header{}},
+		{name: "unknown country", header: answer("8.8.8.8", "XX", "America/Los_Angeles")},
+		{name: "Tor", header: answer("8.8.8.8", "T1", "America/Los_Angeles")},
+		{name: "no timezone", header: answer("8.8.8.8", "US", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hosts []string
+			client := &http.Client{Transport: locationTransport(func(r *http.Request) (*http.Response, error) {
+				hosts = append(hosts, r.URL.Host)
+				if r.URL.Host != "speed.cloudflare.com" {
+					return nil, errors.New("blocked by the exit")
+				}
+				if r.URL.String() != "https://speed.cloudflare.com/__down?bytes=0" || r.Method != http.MethodGet {
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: tc.header, Body: http.NoBody}, nil
+			})}
+			loc, err := Lookup(context.Background(), client, net.ParseIP("8.8.8.8"), tc.needRegion)
+			loc.CheckedAt = time.Time{}
+			if loc != tc.want || (err == nil) != (tc.want != Location{}) {
+				t.Fatalf("location=%+v error=%v", loc, err)
+			}
+			wantHosts := tc.wantHosts
+			if wantHosts == nil {
+				wantHosts = []string{"ipwho.is", "speed.cloudflare.com", "api.ip.sb", "ipwhois.app", "get.geojs.io", "ipapi.co"}
+			}
+			if !slices.Equal(hosts, wantHosts) {
+				t.Fatalf("requests went to %v, want %v", hosts, wantHosts)
+			}
+		})
+	}
+}
+
+func TestPolicyNeedsRegion(t *testing.T) {
+	for policy, want := range map[Policy]bool{
+		{}: false, {Scope: "any"}: false, {Scope: "country"}: false, {Scope: "region"}: true, {Scope: "city"}: true,
+		{Mode: "static", Scope: "city"}: false,
+	} {
+		if policy.NeedsRegion() != want {
+			t.Errorf("%+v needs a region: %v, want %v", policy, !want, want)
 		}
 	}
 }
