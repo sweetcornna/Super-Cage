@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -63,6 +64,7 @@ type herdrRecord struct {
 // herdrEntry is one live hc terminal as agent-runtime.py herdr-list reports
 // it. Everything in it is written by the guest.
 type herdrEntry struct {
+	PID       int               `json:"pid"`
 	Address   string            `json:"address"`
 	Name      string            `json:"name"`
 	Title     string            `json:"title"`
@@ -110,6 +112,7 @@ func cleanHerdrList(list herdrList) herdrList {
 			continue
 		}
 		clean := herdrEntry{
+			PID:       max(entry.PID, 0),
 			Address:   entry.Address,
 			Title:     herdrText(entry.Title, 80),
 			Program:   herdrText(entry.Program, 40),
@@ -230,6 +233,9 @@ func (s *Server) reconcileHerdrRecordsLocked(list herdrList) {
 	for id, record := range records {
 		address, live := byName[record.Name]
 		switch {
+		case !live && record.Address == "" && time.Since(time.Unix(record.Created, 0)) < time.Minute:
+			// 首次启动时，列表请求可能早于客机创建终端。
+			continue
 		case !live || (record.Address != "" && record.Address != address):
 			delete(records, id)
 			changed = true
@@ -299,6 +305,7 @@ func (s *Server) herdrTerminals(ctx context.Context) (herdrList, error) {
 // herdrView is how one listed hc terminal appears in the terminal list, and
 // what opening it attaches to.
 type herdrView struct {
+	PID                                int
 	ID, Target, Title, Kind, Workspace string
 	AgentID, AgentName                 string
 	Imported                           bool
@@ -319,11 +326,11 @@ func (s *Server) herdrViews(list herdrList) []herdrView {
 			if record.Closed {
 				continue
 			}
-			views = append(views, herdrView{ID: id, Target: record.Name, Title: record.Title, Kind: record.Kind,
+			views = append(views, herdrView{ID: id, PID: entry.PID, Target: record.Name, Title: cmp.Or(entry.Title, record.Title), Kind: record.Kind,
 				Workspace: record.Workspace, AgentID: record.AgentID, AgentName: record.AgentName})
 			continue
 		}
-		views = append(views, herdrView{ID: herdrImportedID(entry.Address), Target: entry.Address,
+		views = append(views, herdrView{ID: herdrImportedID(entry.Address), PID: entry.PID, Target: entry.Address,
 			Title: herdrImportedTitle(entry), Kind: "shell", Workspace: entry.Cwd, Imported: true})
 	}
 	s.herdr.listMu.Unlock()
@@ -383,23 +390,42 @@ func (s *Server) withHerdrTerminals(ctx context.Context, list []map[string]any) 
 			byID[id] = item
 		}
 	}
-	for _, view := range s.herdrViews(hc) {
-		if item, ok := byID[view.ID]; ok {
+	views := s.herdrViews(hc)
+	s.mobileCLI.mu.Lock()
+	defer s.mobileCLI.mu.Unlock()
+	for _, view := range views {
+		item, ok := byID[view.ID]
+		if ok {
 			if item["closed"] == true {
 				item["herdr_live"] = true
 			}
-			continue
+		} else {
+			item = map[string]any{"id": view.ID, "closed": false, "workspace": view.Workspace, "kind": view.Kind,
+				"claude_account_id": "", "claude_account_source": "", "cli_session_id": "", "codex_account_id": "", "codex_account_source": "",
+				"cli_starting": false, "herdr_backed": true, "herdr_detached": true}
+			if view.Imported {
+				item["herdr_imported"] = true
+			}
+			if view.AgentID != "" {
+				item["agent_id"], item["agent_name"] = view.AgentID, view.AgentName
+			}
+			list = append(list, item)
+			byID[view.ID] = item
 		}
-		entry := map[string]any{"id": view.ID, "title": view.Title, "closed": false, "workspace": view.Workspace, "kind": view.Kind,
-			"claude_account_id": "", "claude_account_source": "", "cli_session_id": "", "codex_account_id": "", "codex_account_source": "",
-			"cli_starting": false, "herdr_backed": true, "herdr_detached": true}
-		if view.Imported {
-			entry["herdr_imported"] = true
+		if view.Title != "" {
+			item["title"] = view.Title
 		}
-		if view.AgentID != "" {
-			entry["agent_id"], entry["agent_name"] = view.AgentID, view.AgentName
+		if view.PID > 0 {
+			item["terminal_sid"] = view.PID
 		}
-		list = append(list, entry)
+		id := s.mobileCLI.terminalSIDs[view.PID]
+		if summary, found := s.mobileCLI.catalog[id]; found && id != "" && summary.Workspace == view.Workspace {
+			item["herdr_session_id"] = id
+			item["title"] = cmp.Or(summary.CustomTitle, view.Title, summary.Title)
+			if item["claude_account_id"] == "" {
+				item["claude_account_id"] = summary.AccountID
+			}
+		}
 	}
 	return list
 }
@@ -421,12 +447,11 @@ func (s *Server) herdrViewFor(ctx context.Context, id string, old *terminalSessi
 		}
 		if old != nil {
 			old.mu.Lock()
-			name, title := old.herdrName, old.title
+			name := old.herdrName
 			old.mu.Unlock()
 			if name != view.Target {
 				return herdrView{}, false
 			}
-			view.Title = title
 		}
 		return view, true
 	}

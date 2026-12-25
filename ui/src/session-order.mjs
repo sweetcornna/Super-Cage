@@ -36,19 +36,40 @@ export function rankOf(order) {
   return id => ranks.get(id) ?? order.length;
 }
 
+export function attachedTerminal(tabs, session) {
+  return tabs.find(tab => {
+    if (tab.closed && !tab.herdr_live) return false;
+    const id = tab.cli_session_id || tab.herdr_session_id;
+    return id ? id === session.id : tab.herdr_backed && session.terminal_sid &&
+      tab.terminal_sid === session.terminal_sid && tab.workspace === session.workspace;
+  });
+}
+
 export function projectSessionRows(tabs, sessions, saved, manualOrder, baseline) {
   const byId = new Map(), live = new Map();
-  for (const session of sessions) if (!byId.has(session.id)) byId.set(session.id, session);
-  for (const tab of tabs) if (!tab.closed && !live.has(tab.cli_session_id)) live.set(tab.cli_session_id, tab);
+  // 两份列表独立刷新，先收到的终端可能还没有会话编号。
+  const bySID = new Map();
+  for (const session of sessions) {
+    if (!byId.has(session.id)) byId.set(session.id, session);
+    if (session.terminal_sid) bySID.set(session.terminal_sid, session);
+  }
+  const linked = tab => {
+    const session = tab.herdr_backed && bySID.get(tab.terminal_sid);
+    return tab.cli_session_id || tab.herdr_session_id || (session && tab.workspace === session.workspace ? session.id : undefined);
+  };
+  for (const tab of tabs) {
+    const id = linked(tab);
+    if (id && (!tab.closed || tab.herdr_live) && !live.has(id)) live.set(id, tab);
+  }
   const rows = [
     ...sessions.map(session => live.get(session.id) || ({
       id: `session:${session.id}`, kind: "terminal", workspace: session.workspace,
       title: session.title, cli_session_id: session.id, historySession: session,
       claudeAccountNumber: session.claudeAccountNumber,
     })),
-    ...tabs.filter(tab => !byId.has(tab.cli_session_id)),
+    ...tabs.filter(tab => !byId.has(linked(tab))),
   ].map(tab => {
-    const session = byId.get(tab.cli_session_id);
+    const session = byId.get(linked(tab));
     return { ...tab, claudeAccountNumber: session?.account_id ? session.claudeAccountNumber : tab.claudeAccountNumber,
       sessionActive: Boolean(session?.active),
       sessionRunningElsewhere: Boolean(tab.historySession && session?.running),

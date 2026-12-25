@@ -12,11 +12,12 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/foobaz/go-zopfli/zopfli"
 	"github.com/google/uuid"
-	"github.com/klauspost/compress/gzip"
 	"github.com/sylvinus/agent-vm/internal/diagnostics"
 )
 
@@ -43,17 +44,19 @@ var cliChannelInstalled = func() string {
 // cliChannelVersion names the installed helper files.
 var cliChannelVersion = fmt.Sprintf("%x", sha256.Sum256([]byte(cliChannelHelper+cliResumePrompt+claudeAccountResumePrompt)))
 
-var cliChannelEncoded = func() string {
+var cliChannelEncoded = sync.OnceValue(func() string {
 	bundle := []byte(strings.Join([]string{cliChannelInstalled, cliResumePrompt, claudeAccountResumePrompt}, "\x00"))
-	// Compact Python indentation before deflate to fit the Windows SSH command
+	// Compact Python indentation before compression to fit the Windows SSH command
 	// budget. 0xff cannot occur in UTF-8 source or prompt text.
 	bundle = bytes.ReplaceAll(bundle, []byte("    "), []byte{0xff})
 	var compressed bytes.Buffer
-	writer, _ := gzip.NewWriterLevel(&compressed, gzip.BestCompression)
-	_, _ = writer.Write(bundle)
-	_ = writer.Close()
+	options := zopfli.DefaultOptions()
+	options.NumIterations = 3
+	if err := zopfli.GzipCompress(&options, bundle, &compressed); err != nil {
+		panic(err)
+	}
 	return cliTransport85(compressed.Bytes())
-}()
+})
 
 // Python's RFC 1924 base85 alphabet has no single quote. It fits the compressed
 // helper within Windows' command limit without expanding shell quoting.
@@ -97,6 +100,7 @@ type terminalConversation struct {
 	HasHistory          bool         `json:"has_history"`
 	Running             bool         `json:"running"`
 	ClaudeDesktop       bool         `json:"claude_desktop"`
+	TerminalSID         int          `json:"terminal_sid"`
 	Active              bool         `json:"active"`
 	ConnectionNotice    string       `json:"connection_notice"`
 	HistoryTruncated    bool         `json:"history_truncated"`
@@ -125,7 +129,7 @@ for s,v in zip((".py",".resume.md",".account-resume.md"),a):
   os.replace(f.name,p)
 x=sys.executable
 os.execl(x,x,"-I",n+".py",*sys.argv[1:])
-`, cliChannelVersion, cliChannelEncoded)
+`, cliChannelVersion, cliChannelEncoded())
 	return shellescape.QuoteCommand([]string{"python3", "-I", "-c", bootstrap, mode, argument})
 }
 
@@ -270,6 +274,7 @@ func (s *Server) discoverTerminalConversations(ctx context.Context, paths []stri
 	known := map[string]*mobileRecord{}
 	running := map[string]bool{}
 	desktop := map[string]bool{}
+	terminalSIDs := map[int]string{}
 	shared := map[string]bool{}
 	for id := range m.catalog {
 		record, err := m.record(s.profile, id)
@@ -357,6 +362,13 @@ func (s *Server) discoverTerminalConversations(ctx context.Context, paths []stri
 		m.catalog[record.ID] = record.summary()
 		running[record.ID] = running[record.ID] || item.Running
 		desktop[record.ID] = desktop[record.ID] || item.Running && item.ClaudeDesktop
+		if item.Running && item.TerminalSID > 0 && !item.ClaudeDesktop {
+			if previous, exists := terminalSIDs[item.TerminalSID]; exists && previous != record.ID {
+				terminalSIDs[item.TerminalSID] = ""
+			} else {
+				terminalSIDs[item.TerminalSID] = record.ID
+			}
+		}
 		if item.Running && item.Connection != "" && !item.ClaudeDesktop {
 			shared[record.ID] = true
 		}
@@ -364,6 +376,7 @@ func (s *Server) discoverTerminalConversations(ctx context.Context, paths []stri
 	}
 	m.running = running
 	m.desktop = desktop
+	m.terminalSIDs = terminalSIDs
 	loadChanged = !maps.Equal(m.claudeShared, shared)
 	m.claudeShared = shared
 	return nil
@@ -584,7 +597,7 @@ func (s *Server) terminalConversationView(ctx context.Context, id string) (mobil
 		}
 	}
 	root := s.cliConversationRoot(record)
-	if current.Workspace == "" && !current.HasHistory && record.TerminalID != "" {
+	if current.Workspace == "" && !current.HasHistory && (record.TerminalID != "" || record.Resume) {
 		if record.Switch != nil && record.Switch.Phase == "starting" && !current.Running {
 			if owner := s.terminals.get(record.TerminalID); owner == nil || !owner.ownsConversation() {
 				m.mu.Lock()
@@ -597,7 +610,11 @@ func (s *Server) terminalConversationView(ctx context.Context, id string) (mobil
 				}
 			}
 		}
-		return record.snapshot(), nil
+		view := record.snapshot()
+		if record.Resume && !current.NativeHistory && current.Config != "" && record.ResumeTranscript == "" && record.Switch == nil {
+			view.missingHistory = current.Config
+		}
+		return view, nil
 	}
 	if !cliWorkspaceWithin(current.Workspace, root, s.windowsGuest != nil) {
 		return mobileSession{}, errors.New("终端的项目已变化，请重新读取会话列表")

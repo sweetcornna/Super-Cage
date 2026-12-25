@@ -53,6 +53,19 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(channel.channel_message('<channel source="session" request_id="' + request + '">\n' + body + '\n</channel>'), (request, body))
         self.assertEqual(channel.clip_text("你好abc", 4), "你")
 
+    def test_transcript_title_updates(self):
+        path = self.history(self.session, self.project, [
+            {"type": "user", "message": {"role": "user", "content": "继续上次的任务"}},
+            {"type": "ai-title", "aiTitle": "项目导航"},
+        ])
+        self.assertEqual(channel.history_summary(path), (self.project, "项目导航"))
+        self.assertEqual(channel.transcript(path)[2], "项目导航")
+        with path.open("a") as stream:
+            print(json.dumps({"type": "custom-title", "customTitle": "手动命名"}), file=stream)
+            print(json.dumps({"type": "ai-title", "aiTitle": "新的自动标题"}), file=stream)
+        self.assertEqual(channel.history_summary(path), (self.project, "手动命名"))
+        self.assertEqual(channel.transcript(path)[2], "手动命名")
+
     def test_slash_command_titles_hide_transcript_markup(self):
         command = "<command-message>model</command-message>\n<command-name>/model</command-name>\n<command-args>opus</command-args>"
         path = self.history(self.session, self.project, [
@@ -298,9 +311,17 @@ class ChannelTests(unittest.TestCase):
     def test_ready_channel_wins_over_a_newer_unready_duplicate(self):
         config = str(channel.config_directory("default"))
         ready, starting = str(uuid.uuid4()), str(uuid.uuid4())
-        channel.save(self.root / ready / "state.json", {"cli_id":self.session,"config":config,"pid":os.getpid(),"channel_pid":os.getpid(),"updated_at":1})
-        channel.save(self.root / starting / "state.json", {"cli_id":self.session,"config":config,"pid":os.getpid(),"channel_pid":None,"updated_at":2})
+        now = time.time()
+        channel.save(self.root / ready / "state.json", {"cli_id":self.session,"config":config,"pid":os.getpid(),"channel_pid":os.getpid(),"updated_at":now})
+        channel.save(self.root / starting / "state.json", {"cli_id":self.session,"config":config,"pid":os.getpid(),"channel_pid":None,"updated_at":now + 1})
         self.assertEqual(channel.connection_for(self.session,Path(config))[0],ready)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux process identity")
+    def test_stale_process_identity(self):
+        pid = os.getpid()
+        self.assertTrue(channel.session_live(dict(pid=pid, process_key=channel.process_key(pid))))
+        self.assertFalse(channel.session_live(dict(pid=pid, process_key=channel.process_key(os.getppid()))))
+        self.assertFalse(channel.session_live(dict(pid=pid, updated_at=time.time() - time.clock_gettime(time.CLOCK_BOOTTIME))))
 
     def test_launch_retains_pending_permission_mode(self):
         config = str(channel.config_directory("default"))
