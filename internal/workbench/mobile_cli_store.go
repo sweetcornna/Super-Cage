@@ -36,6 +36,7 @@ type mobileSummary struct {
 	Active        bool      `json:"active"`
 	Running       bool      `json:"running"`
 	ClaudeDesktop bool      `json:"claude_desktop,omitempty"`
+	TerminalSID   int       `json:"terminal_sid,omitempty"`
 	MetadataSet   bool      `json:"metadata_set"`
 	Deleted       bool      `json:"deleted,omitempty"`
 	Archived      bool      `json:"archived,omitempty"`
@@ -257,6 +258,7 @@ type mobileCLIStore struct {
 	catalog      map[string]mobileSummary
 	running      map[string]bool // Fresh guest process observation, never restored from disk.
 	desktop      map[string]bool // Claude Desktop ownership from the same live observation.
+	terminalSIDs map[int]string  // 仅供界面关联当前终端，不能用于授权或恢复进程。
 	claudeShared map[string]bool // Running workbench channel sessions, including detached ones.
 	codexLive    map[string]bool // Codex process observation from the latest Codex discovery.
 	// codexOwner is the guest's latest owner of each Codex session's thread;
@@ -478,12 +480,19 @@ func (m *mobileCLIStore) summaries(profile string, granted map[string]bool, arch
 		}
 		m.catalog = catalog
 	}
+	bySession := make(map[string]int, len(m.terminalSIDs))
+	for sid, id := range m.terminalSIDs {
+		if id != "" {
+			bySession[id] = sid
+		}
+	}
 	for id, summary := range m.catalog {
 		if run := m.active[id]; run != nil {
 			summary = run.record.summary()
 			summary.Active = run.record.turnActive()
 		}
 		summary.Running = m.running[id] || m.codexLive[id]
+		summary.TerminalSID = bySession[id]
 		summary.ClaudeDesktop = summary.Running && m.desktop[id]
 		if !summary.Running {
 			summary.RunningTasks = 0 // nothing outlives its CLI process

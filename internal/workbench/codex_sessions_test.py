@@ -84,6 +84,20 @@ def record(kind, payload):
     return {"timestamp": "2026-11-20T10:00:00.000Z", "type": kind, "payload": payload}
 
 
+class ThreadNameTests(unittest.TestCase):
+    def test_latest_complete_name_survives_invalid_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            thread = str(uuid.uuid4())
+            index = home / "session_index.jsonl"
+            with index.open("w", encoding="utf-8") as stream:
+                for name in ("原名称", "最新名称"):
+                    print(json.dumps({"id": thread, "thread_name": name}), file=stream)
+                    print("", file=stream)
+                stream.write('{"id":')
+            self.assertEqual(sessions.thread_names(home), {thread: "最新名称"})
+
+
 class CodexSessionTests(unittest.TestCase):
     def setUp(self):
         # send() deliberately leaves its detached supervisor running.

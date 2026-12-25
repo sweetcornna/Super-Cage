@@ -20,6 +20,27 @@ const sessions = [
   { id: "three", title: "第三段" },
 ];
 const keys = rows => rows.map(sessionKey);
+test("会话列表晚于终端到达时立即匹配进程，保留其他项目的同名会话", () => {
+  const tab = { id: "terminal:1", workspace: "a", herdr_backed: true, terminal_sid: 18 };
+  const session = { id: "session-a", workspace: "a", running: true, terminal_sid: 18 };
+  const rows = projectSessionRows([tab], [session], {}, undefined, new Map());
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, tab.id);
+  assert.equal(rows[0].sessionRunningElsewhere, false);
+  assert.equal(projectSessionRows([tab], [{ ...session, workspace: "b" }], {}, undefined, new Map()).length, 2);
+});
+test("Herdr 只合并同一个会话，保留同项目的独立终端", () => {
+  const history = [{ id: "a", running: true }, { id: "b", running: true }];
+  const tab = { id: "terminal:1", herdr_session_id: "a", title: "当前标题" };
+  for (const state of [{}, { closed: true, herdr_live: true }]) {
+    const rows = projectSessionRows([{ ...tab, ...state }], history, {}, undefined, new Map());
+    assert.equal(rows.length, 2);
+    const live = rows.find(row => row.id === tab.id);
+    assert.equal(live.title, "当前标题");
+    assert.equal(live.sessionRunningElsewhere, false);
+    assert.equal(rows.find(row => row.cli_session_id === "b").sessionRunningElsewhere, true);
+  }
+});
 test("external running state blocks only history without an owned live terminal", () => {
   const running = [{id:"external",running:true}, {id:"owned",running:true,claude_desktop:true}, {id:"stopped",running:false,claude_desktop:true}, {id:"desktop",running:true,claude_desktop:true}];
   const tabs = [{id:"terminal:owned",cli_session_id:"owned"}, {id:"terminal:old",cli_session_id:"external",closed:true}];
