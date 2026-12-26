@@ -178,10 +178,10 @@ func internal(a netip.Addr) bool {
 // Allows reports whether the guest may reach dst over network ("tcp" or
 // "udp": nothing else is allowed).
 func (p *Policy) Allows(network string, dst netip.AddrPort) bool {
-	return p.allows(network, dst, net.InterfaceAddrs)
+	return p.allows(network, dst, offHost)
 }
 
-func (p *Policy) allows(network string, dst netip.AddrPort, interfaceAddrs func() ([]net.Addr, error)) bool {
+func (p *Policy) allows(network string, dst netip.AddrPort, checkHost func(netip.Addr) bool) bool {
 	if p.Open {
 		return true
 	}
@@ -194,7 +194,7 @@ func (p *Policy) allows(network string, dst netip.AddrPort, interfaceAddrs func(
 			return true
 		}
 	}
-	if internal(a) || !offHost(a, interfaceAddrs) {
+	if internal(a) || !checkHost(a) {
 		return false
 	}
 	if len(p.Domains) == 0 {
@@ -208,8 +208,7 @@ func (p *Policy) allows(network string, dst netip.AddrPort, interfaceAddrs func(
 
 // Each new flow needs a current interface list. A public address can become
 // local between connections, and a failed lookup cannot establish isolation.
-func offHost(a netip.Addr, interfaceAddrs func() ([]net.Addr, error)) bool {
-	addrs, err := interfaceAddrs()
+func offHostFromAddrs(a netip.Addr, addrs []net.Addr, err error) bool {
 	if err != nil || len(addrs) == 0 {
 		return false
 	}
