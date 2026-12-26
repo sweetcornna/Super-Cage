@@ -218,7 +218,7 @@ func TestHostAddressDiscoveryFollowsChangesAndFailsClosed(t *testing.T) {
 	p := &Policy{Allow: []Rule{{Net: netip.PrefixFrom(dst.Addr(), 32), Port: 8443}}}
 	var addrs []net.Addr
 	var err error
-	discover := func() ([]net.Addr, error) { return addrs, err }
+	discover := func(a netip.Addr) bool { return offHostFromAddrs(a, addrs, err) }
 	addrs = []net.Addr{&net.IPNet{IP: net.ParseIP("127.0.0.1")}}
 	if !p.allows("tcp", dst, discover) {
 		t.Fatal("refused public destination")
