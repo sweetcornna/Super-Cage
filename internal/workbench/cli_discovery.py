@@ -567,7 +567,7 @@ def install(module):
         if index is None:
             return connection(session_id, config)
         # The channel helper's choice, from one read of each state per discovery.
-        return max(index.get((session_id, str(config)), []), key=lambda item: (module.live(item[1].get("pid")) and not item[1].get("closed"), module.live(item[1].get("channel_pid")), item[1].get("updated_at", 0)), default=("", {}))
+        return max(index.get((session_id, str(config)), []), key=module.connection_rank, default=("", {}))
 
     module.history_summary, module.running_sessions, module.connection_for = history_summary, running_sessions, connection_for
 
@@ -657,7 +657,7 @@ def view_parts(config, session_id):
         state = read_state(path)
         if state.get("cli_id") != session_id or state.get("config") != str(config):
             continue
-        parts.append([path.parent.name, file_key(path), channel.live(state.get("pid")), channel.live(state.get("channel_pid"))])
+        parts.append([path.parent.name, file_key(path), channel.session_live(state), channel.live(state.get("channel_pid"))])
         if state.get("resume_transcript"):
             parts.append([state["resume_transcript"], file_key(state["resume_transcript"])])
     return parts

@@ -8,6 +8,12 @@
 
 <!-- 后续面向用户的改动请按分类记录在此处，发布时归档至对应版本节。 -->
 
+### 修复 (Fixed)
+
+- Linux 客机更新组件后，打开 Claude 或 Codex 终端时，路由检查不再把脚本变量改成客机用户名而报 HTTP 400。升级桌面端后请再点一次「更新环境组件」（[#85](https://github.com/sweetcornna/Super-Cage/issues/85)）。
+- Windows：客机出站检查直接读取主机 IP 地址表，避免频繁查询网卡的 DNS 和 DHCP 配置导致主机 CPU 占用升高。升级后重启虚拟机生效，无需修改配置。
+- 桌面工作台跟随终端和智能体更新标题。使用 Linux 客机时，同一个 Herdr 终端和 Claude 会话只显示一个可操作的条目，重启后也能识别已结束的会话。更新后重新打开工作台即可，无需迁移配置。
+
 ## [0.1.42] - 2026-12-22
 
 [发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.42)

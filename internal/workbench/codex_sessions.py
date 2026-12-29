@@ -630,11 +630,15 @@ def prompt_key(text):
     return hashlib.sha256(text.strip().encode()).hexdigest()
 
 
-def session_meta(line):
+def json_record(line):
     try:
-        row = json.loads(line)
+        return json.loads(line)
     except ValueError:
         return None
+
+
+def session_meta(line):
+    row = json_record(line)
     payload = row.get("payload") if isinstance(row, dict) and row.get("type") == "session_meta" else None
     if not isinstance(payload, dict) or not isinstance(payload.get("cwd"), str):
         return None
@@ -647,6 +651,24 @@ def session_meta(line):
     subagent = payload.get("thread_source") == "subagent" or isinstance(source, dict) and "subagent" in source
     return {"id": thread, "cwd": payload["cwd"], "subagent": bool(subagent), "title": "",
             "created": stamp(row.get("timestamp")) or stamp(payload.get("timestamp"))}
+
+
+def thread_names(home):
+    index = home / "session_index.jsonl"
+    names = {}
+    if not index.is_file() or index.is_symlink():
+        return names
+    with index.open("rb") as stream:
+        for line in stream:
+            if not line.endswith(b"\n"):
+                continue
+            item = json_record(line)
+            if not isinstance(item, dict):
+                continue
+            name = item.get("thread_name")
+            if isinstance(name, str) and isinstance(item.get("id"), str):
+                names[item["id"]] = " ".join(name.split())[:100]
+    return names
 
 
 def head(path):
@@ -914,7 +936,7 @@ def view(request):
         updated = max(path.stat().st_mtime if path else 0, float(run.get("finished_at") or run.get("started_at") or 0))
         result = {"thread_id": thread, "account": account, "connection": connection,
                   "workspace": cwd or (meta or {}).get("cwd") or state.get("cwd", "") or (lease or {}).get("cwd", ""),
-                  "title": (meta or {}).get("title") or (turns[0]["prompt"].strip()[:40] if turns else ""),
+                  "title": thread_names(home).get(thread) or (meta or {}).get("title") or (turns[0]["prompt"].strip()[:40] if turns else ""),
                   "updated_at": updated, "turns": turns, "running": owner != "", "active": bool(ours or (tui or desktop) and pending),
                   "can_send": readable and owner == "" and not (thread and path is None), "history_truncated": truncated,
                   "connection_notice": notice, "account_refused": not ours and run.get("exit_code") == ACCOUNT_REFUSED,
@@ -971,6 +993,7 @@ def discover(request):
             home = codex_home(account)
         except ValueError:
             continue
+        names = thread_names(home)
         for mtime, path, _ in rollouts(home):
             try:
                 meta = cached_head(path, index, fresh)
@@ -997,7 +1020,7 @@ def discover(request):
             owner = "phone" if ours else "desktop" if holders else "external" if tui else ""
             lease = (state.get("lease") if connection in leases else None) or (holders[0] if holders else {})
             sessions.append({"thread_id": thread, "account": account, "connection": connection, "workspace": meta["cwd"],
-                             "title": meta.get("title") or "", "updated_at": max(mtime, float(run.get("started_at") or 0)),
+                             "title": names.get(thread) or meta.get("title") or "", "updated_at": max(mtime, float(run.get("started_at") or 0)),
                              "running": owner != "", "active": bool(ours or owner and tail_pending(path)),
                              "owner": owner, "lease": lease.get("id", "")})
             listed.add(connection)

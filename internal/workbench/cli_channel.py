@@ -101,6 +101,33 @@ def live(pid):
         return False
 
 
+def process_key(pid):
+    return [Path("/proc/sys/kernel/random/boot_id").read_text().strip(), Path(f"/proc/{pid}").stat().st_ino]
+
+
+def session_live(state):
+    pid = state.get("pid")
+    if state.get("closed") or not live(pid):
+        return False
+    if sys.platform != "linux":
+        return True
+    if state.get("process_key"):
+        with contextlib.suppress(FileNotFoundError):
+            return state["process_key"] == process_key(pid)
+        return False
+    updated = state.get("updated_at")
+    if not updated:
+        return True
+    elapsed = subprocess.run(["ps", "-o", "etimes=", "-p", str(pid)], capture_output=True).stdout.strip()
+    return bool(elapsed) and updated >= time.time() - int(elapsed) - 1
+
+
+def connection_rank(item):
+    state = item[1]
+    running = session_live(state)
+    return running, running and live(state.get("channel_pid")), state.get("updated_at", 0)
+
+
 def config_directory(account):
     if account == "default":
         return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").resolve()
@@ -175,6 +202,7 @@ def update_tools(turn, role, content):
 
 def transcript(path):
     turns, seen, workspace, title, shortened = [], set(), "", "", False
+    auto_title = ""
     if not path or not path.is_file() or path.is_symlink():
         return turns, workspace, title, seen, shortened
     with path.open() as stream:
@@ -190,6 +218,8 @@ def transcript(path):
             workspace = row.get("cwd") or workspace
             if row.get("type") == "custom-title":
                 title = row.get("customTitle") or title
+            if row.get("type") == "ai-title":
+                auto_title = row.get("aiTitle") or auto_title
             key = row.get("uuid")
             if not key or key in seen:
                 continue
@@ -217,7 +247,7 @@ def transcript(path):
                 turn = turns[-1]
                 value = turn["text"] + ("\n\n" if turn["text"] else "") + text
                 turn["text"], turn["truncated"] = clip_text(value, REPLY_LIMIT), len(value.encode()) > REPLY_LIMIT
-    return turns, workspace, title, seen, shortened
+    return turns, workspace, title or auto_title, seen, shortened
 
 
 def connection_for(session_id, config):
@@ -226,7 +256,7 @@ def connection_for(session_id, config):
         state = read_json(path, {})
         if state.get("cli_id") == session_id and state.get("config") == str(config):
             matches.append((path.parent.name, state))
-    return max(matches, key=lambda item: (live(item[1].get("pid")) and not item[1].get("closed"), live(item[1].get("channel_pid")), item[1].get("updated_at", 0)), default=("", {}))
+    return max(matches, key=connection_rank, default=("", {}))
 
 
 def view(config, session_id, path=None):
@@ -243,7 +273,7 @@ def view(config, session_id, path=None):
         with state_file(connection) as latest:
             latest["sent"] = [sent for sent in latest.get("sent", []) if sent["id"] not in received]
             state = dict(latest)
-    running = live(state.get("pid")) and not state.get("closed")
+    running = session_live(state)
     channel = running and live(state.get("channel_pid")) and not state.get("blocked") and not state.get("policy_unavailable") and not state.get("native_ccs_unverified")
     known = {turn["id"] for turn in turns}
     for sent in state.get("sent", []):
@@ -291,6 +321,7 @@ def view(config, session_id, path=None):
 
 def history_summary(path):
     workspace, title = "", ""
+    custom, auto = "", ""
     with path.open() as stream:
         for _ in range(64):
             line = stream.readline(4 << 20)
@@ -323,8 +354,10 @@ def history_summary(path):
             continue
         workspace = row.get("cwd") or workspace
         if row.get("type") == "custom-title":
-            title = row.get("customTitle") or title
-    return workspace, title
+            custom = row.get("customTitle") or custom
+        if row.get("type") == "ai-title":
+            auto = row.get("aiTitle") or auto
+    return workspace, custom or auto or title
 
 
 def discover(request):
@@ -345,7 +378,13 @@ def discover(request):
             return running
         def process_state(session_id):
             rows = [row for row in observed_running() if row.get("sessionId") == session_id]
-            return {"running": bool(rows), "claude_desktop": any(
+            # 仅关联同一 Linux 终端中的进程。进程退出时不能沿用旧编号。
+            sid = 0
+            if sys.platform == "linux" and len(rows) == 1 and isinstance(rows[0].get("pid"), int) and rows[0]["pid"] > 0:
+                with contextlib.suppress(ProcessLookupError):
+                    sid = os.getsid(rows[0]["pid"])
+            name = rows[0].get("name") if len(rows) == 1 else ""
+            return {"running": bool(rows), "name": name, "terminal_sid": sid, "claude_desktop": any(
                 session_entrypoint(row, config) in ("claude-desktop", "claude-desktop-3p", "local-agent", "local_agent", "remote_desktop")
                 for row in rows)}
         paths = sorted((config / "projects").glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -362,11 +401,13 @@ def discover(request):
                 continue
             connection, state = connection_for(session_id, config)
             process = process_state(session_id)
+            connected = session_live(state)
             item = {"cli_id": session_id, "config": config_name, "connection": connection,
-                    "workspace": workspace, "title": title or "Claude Code", "updated_at": path.stat().st_mtime,
-                    "running": process["running"] or bool(live(state.get("pid")) and not state.get("closed")),
+                    "workspace": workspace, "title": process["name"] or title or "Claude Code", "updated_at": path.stat().st_mtime,
+                    "running": process["running"] or connected,
                     "claude_desktop": process["claude_desktop"],
-                    "active": bool(live(state.get("pid")) and not state.get("closed") and (state.get("busy") or state.get("approvals")))}
+                    "terminal_sid": process["terminal_sid"],
+                    "active": bool(connected and (state.get("busy") or state.get("approvals")))}
             found.add(session_id)
             sessions.append(item)
         for state_path in ROOT.glob("*/state.json"):
@@ -379,6 +420,7 @@ def discover(request):
             process = process_state(session_id)
             item["running"] = item["running"] or process["running"]
             item["claude_desktop"] = process["claude_desktop"]
+            item["terminal_sid"] = process["terminal_sid"]
             item.pop("turns")
             sessions.append(item)
     return sessions
@@ -504,7 +546,7 @@ def handoff_session(request):
     rows = active_sessions(session_id, config)
     # A live shared channel is reusable even after the host service restarts.
     _, state = connection_for(session_id, Path(config))
-    if live(state.get("pid")) and live(state.get("channel_pid")) and not state.get("closed"):
+    if session_live(state) and live(state.get("channel_pid")):
         return {"running": True, "channel_ready": True}
     for row in rows:
         if row.get("cwd") != workspace:
@@ -703,7 +745,7 @@ def purge_session(request):
     for path in ROOT.glob("*/state.json"):
         state = read_json(path, {})
         if state.get("cli_id") == session_id and state.get("config") == str(config):
-            if live(state.get("pid")) and not state.get("closed"):
+            if session_live(state):
                 raise ValueError("会话通道尚未退出，请稍后重试")
             shutil.rmtree(path.parent)
     identity = ROOT.parent / "mobile-cli-identities" / session_id
@@ -765,8 +807,10 @@ def launch(request):
     config = {"mcpServers": {connection: {"command": argv[0], "args": argv[1:]}}}
     save(folder / "mcp.json", config)
     with state_file(connection) as state:
-        if live(state.get("pid")) and not state.get("closed"):
+        if session_live(state):
             raise ValueError("目标会话已有进程，未重复启动")
+        if sys.platform == "linux":
+            state["process_key"] = process_key(os.getpid())
         state.update(cli_id=session_id, config=str(config_directory("default")),
                      workspace=str(Path.cwd()), pid=os.getpid(), closed=False, updated_at=time.time(), approvals=[], busy=False,
                      channel_pid=None, pending_send=None, display=None, stopped=False,
