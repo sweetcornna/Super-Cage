@@ -8,11 +8,23 @@
 
 <!-- 后续面向用户的改动请按分类记录在此处，发布时归档至对应版本节。 -->
 
+## [0.1.43] - 2026-12-29
+
+[发布说明与下载](https://github.com/sweetcornna/Super-Cage/releases/tag/v0.1.43)
+
 ### 修复 (Fixed)
 
-- Linux 客机更新组件后，打开 Claude 或 Codex 终端时，路由检查不再把脚本变量改成客机用户名而报 HTTP 400。升级桌面端后请再点一次「更新环境组件」（[#85](https://github.com/sweetcornna/Super-Cage/issues/85)）。
-- Windows：客机出站检查直接读取主机 IP 地址表，避免频繁查询网卡的 DNS 和 DHCP 配置导致主机 CPU 占用升高。升级后重启虚拟机生效，无需修改配置。
-- 桌面工作台跟随终端和智能体更新标题。使用 Linux 客机时，同一个 Herdr 终端和 Claude 会话只显示一个可操作的条目，重启后也能识别已结束的会话。更新后重新打开工作台即可，无需迁移配置。
+- Linux 客机使用自定义用户名时，更新环境组件后新建 Claude 或 Codex 终端不再因为路由检查误改脚本变量而报 HTTP 400（[#85](https://github.com/sweetcornna/Super-Cage/issues/85)、[#86](https://github.com/sweetcornna/Super-Cage/pull/86)）。
+- 桌面工作台会跟随终端和智能体更新标题，保留手动命名。Linux 客机中，同一会话的 Herdr 终端和 Claude 条目合并显示，重启后也能识别已结束的会话（[#83](https://github.com/sweetcornna/Super-Cage/pull/83)）。
+
+### 性能优化 (Performance)
+
+- Windows 主机检查客机出站连接时，改为直接读取主机 IP 地址表，减少反复查询网卡 DNS 和 DHCP 配置造成的 CPU 开销。出站规则不变（[#84](https://github.com/sweetcornna/Super-Cage/pull/84)）。
+
+### 升级注意 (Upgrade Notes)
+
+- 升级桌面端后，请给每个 Linux 客机执行一次「更新环境组件」，再重新打开工作台。Windows 主机还需重启虚拟机，才能使用新的地址检查。无需迁移配置。
+- 已在 macOS 上复现并验证路由检查修复，Linux、Windows 构建及静态检查见 [CI](https://github.com/sweetcornna/Super-Cage/actions/runs/52443725369)。未在一台机器上覆盖所有主机与客机组合。
 
 ## [0.1.42] - 2026-12-22
 
@@ -169,7 +181,8 @@
 
 - 从 Windows 0.1.34 或更早版本升级，需先手动下载安装一次。本版用测试程序验证了更新流程，尚未实测正式应用跨版本更新或虚拟机运行中的更新。
 
-[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.42...HEAD
+[Unreleased]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.43...HEAD
+[0.1.43]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/sweetcornna/Super-Cage/compare/v0.1.39...v0.1.40
