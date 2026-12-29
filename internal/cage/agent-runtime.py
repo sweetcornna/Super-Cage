@@ -6231,6 +6231,7 @@ def herdr_list(payload=None):
         out.append({
             "address": address,
             "name": name if isinstance(name, str) and HC_NAME_RE.match(name) else "",
+            "pid": item["pid"] if type(item.get("pid")) is int and item["pid"] > 0 else 0,
             "title": _hc_text(item.get("title")),
             "program": _hc_text(program.rsplit("/", 1)[-1], 64),
             "cwd": _hc_text(item.get("cwd"), 1024),

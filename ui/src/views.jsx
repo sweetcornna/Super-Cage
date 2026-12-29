@@ -304,6 +304,7 @@ export const RemoteView = forwardRef(function RemoteView(
 
 export function TerminalView({
   session,
+  onTerminalTitle,
   visible,
   focused = true,
   agentConfig = null,
@@ -417,6 +418,10 @@ export function TerminalView({
       if (!disposed && isCodexDeviceLink(uri)) window.open(uri, "_blank", "noopener,noreferrer");
     }, { urlRegex: codexDeviceLink }));
     terminal.open(box.current);
+    if (!session.herdr_backed) terminal.onTitleChange(value => {
+      const title = Array.from(value.replace(/[\p{Cc}\p{Cf}]/gu, "").trim()).slice(0, 100).join("");
+      onTerminalTitle?.(session.id, title);
+    });
     instance.current = terminal;
     fit.current = fitter;
     // A finger dragged over the terminal scrolls it as a wheel would.

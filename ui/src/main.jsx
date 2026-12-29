@@ -1,4 +1,5 @@
 import { primaryModifier } from "./platform.mjs";
+import { attachedTerminal } from "./session-order.mjs";
 import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import {
   LoaderCircle,
@@ -148,7 +149,8 @@ function App() {
   const [serverStatus, setStatus] = useState(null),
     [settings, setSettings] = useState(null),
     [proxy, setProxy] = useState(null),
-    [tabs, setTabs] = useState([]),
+    [rawTabs, setTabs] = useState([]),
+    [terminalTitles, setTerminalTitles] = useState({}),
     [layout, setLayout] = useState(() => ({ active: savedTerminalFocus?.terminal ? "terminal:" + savedTerminalFocus.terminal : localStorage.getItem(clientStorageKey("cage-active")) || "" })),
     [browser, setBrowser] = useState({ tabs: [] }),
     [browserSettingsRevision, setBrowserSettingsRevision] = useState(0),
@@ -228,6 +230,14 @@ function App() {
   const [dropSide, setDropSide] = useState(null);
   const terminalControls = useRef(new Map());
   // One session object per tab object, so an unchanged tab passes the same props.
+  const tabs = React.useMemo(() => rawTabs.map(tab => {
+    const title = tab.kind === "terminal" && !tab.custom_title && !tab.herdr_backed && terminalTitles[tab.sessionId];
+    if (tab.cli_session_id && /^(?:Claude(?: Code)?|Codex|OpenAI Codex)$/i.test(title)) return tab;
+    return title && title !== tab.title ? { ...tab, title } : tab;
+  }), [rawTabs, terminalTitles]);
+  const updateTerminalTitle = React.useCallback((id, title) => {
+    setTerminalTitles(previous => previous[id] === title ? previous : { ...previous, [id]: title });
+  }, []);
   const terminalSessions = useRef(new WeakMap());
   const terminalSession = (tab) => {
     let session = terminalSessions.current.get(tab);
@@ -543,6 +553,7 @@ function App() {
     setTailnetLogin(null);
     setManagementPage("");
     const tab = tabs.find((t) => t.id === id);
+    if (tab?.closed && tab.herdr_live) reattachHerdr(tab.id);
     rememberTerminalFocus(terminalFocusFor(tab));
     if (tab && tab.kind !== "terminal") browserDismissed.current = false;
     setDesktopOpen(false);
@@ -692,6 +703,10 @@ function App() {
   const [loginReturns, setLoginReturns] = useState({});
   // Herdr tab id -> how many times it was attached again (its view's key).
   const [herdrViews, setHerdrViews] = useState({});
+  const reattachHerdr = id => {
+    setTabs(list => list.map(item => item.id === id ? { ...item, closed: false, herdr_live: false } : item));
+    setHerdrViews(previous => ({ ...previous, [id]: (previous[id] || 0) + 1 }));
+  };
   const createTerminal = async (path, kind, options, retrying) => {
     setTerminalChoice(null);
     const codex = kind === "codex" || kind === "codex-login";
@@ -897,6 +912,8 @@ function App() {
   };
   // Resolves the error text when the session could not be opened.
   const openSessionTerminal = async (session, recovery = null) => {
+    const attached = attachedTerminal(tabs, session);
+    if (attached) { await select(attached.id); return ""; }
     if (sessionOpenRequest.current?.id === session.id) return "";
     if (!recovery) {
       cancelSessionOpen();
@@ -1221,7 +1238,8 @@ function App() {
           const fetchBrowser = supportsBrowser && !next.environment_update_required && (!browserStreamReady.current || !initialized.current);
           if (!supportsBrowser) setBrowserError("");
           terminalPolls++;
-          const readTerminals = terminalListDue({ force, cached: Boolean(terminalItems), revision: next.terminals_revision, lastRevision: terminalRevision, polls: terminalPolls });
+          const readTerminals = terminalItems?.some(item => item.herdr_backed) ||
+            terminalListDue({ force, cached: Boolean(terminalItems), revision: next.terminals_revision, lastRevision: terminalRevision, polls: terminalPolls });
           const beforeRead = browserSnapshot.current;
           const [browserResult, fetched] = await Promise.all([
             fetchBrowser ? api("/browser/tabs").then(result => {
@@ -2324,6 +2342,7 @@ function App() {
                       {!tab.pending && <TerminalView
                         key={herdrViews[tab.id] || 0}
                         session={terminalSession(tab)}
+                        onTerminalTitle={updateTerminalTitle}
                         agentSpec={agentEntry?.spec || null}
                         agentConfig={agentEntry ? {
                           image_paste: typeof agentEntry.config?.image_paste === "boolean"
@@ -2334,12 +2353,7 @@ function App() {
                         agentOAuthDomains={allAgentOAuthDomains}
                         onLaunchAgent={(id, accountId, ws) => launchAgentTerminal(id, accountId, ws || tab.workspace).catch((e) => notify(e.message))}
                         onOpenAgentAccounts={openAgentAccounts}
-                        onReattachHerdr={() => {
-                          // Its hc terminal still runs: a new view of the same tab
-                          // asks for its stream, which attaches again (herdr_terminals.go).
-                          setTabs((list) => list.map((item) => item.id === tab.id ? { ...item, closed: false, herdr_live: false } : item));
-                          setHerdrViews((previous) => ({ ...previous, [tab.id]: (previous[tab.id] || 0) + 1 }));
-                        }}
+                        onReattachHerdr={() => reattachHerdr(tab.id)}
                         onOutput={isCodexTab(tab) && tab.cli_session_id ? () => codexOutputArrived(tab.id) : undefined}
                         onLoginTab={({ id }) => {
                           setLoginReturns((previous) => previous[id] === tab.id ? previous : { ...previous, [id]: tab.id });

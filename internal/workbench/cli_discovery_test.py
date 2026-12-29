@@ -68,6 +68,8 @@ class DiscoveryTests(unittest.TestCase):
         return path
 
     def state(self, connection, **value):
+        if sys.platform == "linux" and value.get("pid") == os.getpid():
+            value["process_key"] = self.plain.process_key(os.getpid())
         self.plain.save(self.root / connection / "state.json", value)
 
     def register(self, pid, session, **extra):

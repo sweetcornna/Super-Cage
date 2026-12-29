@@ -19,7 +19,7 @@ import { SafetyMessage } from "./safety-message";
 import { SetupProgress } from "./setup-progress";
 import { isCloudWorkbench, isRemoteClient } from "./client-context.mjs";
 import { greeting, relativeDay } from "./local-time.mjs";
-import { newestFirst, projectRows as groupProjects } from "./session-order.mjs";
+import { attachedTerminal, newestFirst, projectRows as groupProjects } from "./session-order.mjs";
 import { projectName } from "./workspace-state.mjs";
 
 // Only some guests, or a computer still choosing one, need these.
@@ -238,19 +238,21 @@ export function WorkbenchHome({
                     // Codex rows never grey out: another device's session opens read-only.
                     const codex = isCodexSession(session);
                     const owner = codex ? ownerState(session) : null;
-                    const elsewhere = !codex && session.running && !session.active;
+                    const attached = attachedTerminal(tabs, session);
+                    const title = attached?.title || session.title;
+                    const elsewhere = !attached && !codex && session.running && !session.active;
                     const opening = openingSession === session.id;
                     const openError = sessionOpenError?.id === session.id ? sessionOpenError.message : "";
                     return (
                       <li key={session.id}>
-                        <button className="home-row" aria-label={`继续会话「${session.title}」`}
+                        <button className="home-row" aria-label={`继续会话「${title}」`}
                           disabled={busy || opening || elsewhere}
                           title={elsewhere ? "其他窗口占用中，退出原会话后可接续" : owner?.muted ? `${session.title}\n${owner.tooltip}` : session.title}
                           aria-describedby={openError ? "home-open-error-" + session.id : undefined}
                           onClick={() => onSessionOpen(session)}>
                           <ProviderMark provider={codex ? "codex" : "claude"} accountNumber={session.claudeAccountNumber} className="home-row-icon" />
                           <span className="list-row-text">
-                            <span className="list-row-title">{session.title}</span>
+                            <span className="list-row-title">{title}</span>
                             <span className="list-row-meta">
                               {[projectName(session.workspace, groups), session.codexAccountLabel, relativeTime(session.updated_at)].filter(Boolean).join(" · ")}
                             </span>
